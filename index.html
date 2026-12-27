@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Alex Sadler in bloom — Fleuron</title>
+  <meta name="description" content="A name grown from non-overlapping procedural flowers, leaves and vines. Pure vector SVG, generated in your browser after Lingdong Huang’s floral pattern algorithm.">
+  <meta name="theme-color" content="#0e211b">
+  <meta property="og:title" content="A name, in bloom — Fleuron">
+  <meta property="og:description" content="Non-overlapping procedural floral lettering in pure SVG.">
+  <meta property="og:type" content="website">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="assets/Fraunces-BlackSoft.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+  <div class="shell">
+    <header class="masthead">
+      <a class="brand" href="./" aria-label="Fleuron — start again">
+        <svg class="brand__mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+          <g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M16 16.2c-1.2-3.5-.2-6.7 0-8.2 2.6 1.7 3.8 4.8 0 8.2Z"/>
+            <path d="M16 16.2c3.5-1.2 6.7-.2 8.2 0-1.7 2.6-4.8 3.8-8.2 0Z"/>
+            <path d="M16 16.2c1.2 3.5.2 6.7 0 8.2-2.6-1.7-3.8-4.8 0-8.2Z"/>
+            <path d="M16 16.2c-3.5 1.2-6.7.2-8.2 0 1.7-2.6 4.8-3.8 8.2 0Z"/>
+          </g>
+          <circle cx="16" cy="16.2" r="2.1" fill="#e78267"/>
+        </svg>
+        <span class="brand__word">Fleuron<span class="brand__dot">.</span></span>
+      </a>
+      <a class="masthead__link" href="https://www.media.mit.edu/projects/non-overlapping-floral-patterns/overview/" target="_blank" rel="noopener noreferrer">
+        <span class="masthead__link-long">After Lingdong Huang’s floral patterns</span>
+        <span class="masthead__link-short">MIT Media Lab project</span>
+        <span aria-hidden="true">↗</span>
+      </a>
+    </header>
+
+    <main class="layout">
+      <section class="stage" aria-label="Botanical lettering artwork">
+        <figure class="plate">
+          <div id="art" class="art" aria-live="polite" aria-busy="true">
+            <div class="art-placeholder">
+              <span class="art-placeholder__flower" aria-hidden="true"></span>
+              <span>Planting the first pattern…</span>
+            </div>
+          </div>
+          <figcaption class="plate__caption">
+            <span class="caption__name" id="captionName">Alex Sadler</span>
+            <span class="caption__meta"><span class="caption__spark" aria-hidden="true"></span><span id="captionNo">No. —</span></span>
+          </figcaption>
+        </figure>
+        <noscript>
+          <p class="stage__notice">This artwork is generated in your browser with JavaScript. Please enable it to see the lettering.</p>
+        </noscript>
+      </section>
+
+      <section class="intro" aria-labelledby="pageTitle">
+        <p class="eyebrow">Botanical lettering</p>
+        <h1 id="pageTitle">A name,<br><span class="accent">in bloom.</span></h1>
+        <p class="lede">Every letter is grown, not drawn. Anchors settle like seeds, cells are weighed and relaxed, and a least-turn forest threads the vines. Then the heavy cells bloom — and nothing overlaps by accident.</p>
+
+        <ul class="stats" aria-label="Pattern composition">
+          <li class="stat"><b id="statFlowers">—</b><span>blossoms</span></li>
+          <li class="stat"><b id="statLeaves">—</b><span>leaves</span></li>
+          <li class="stat"><b id="statBuds">—</b><span>buds</span></li>
+          <li class="stat"><b id="statVines">—</b><span>vines</span></li>
+        </ul>
+
+        <details class="method">
+          <summary>How the name is grown</summary>
+          <ol>
+            <li><b>Plant.</b> Weighted Mitchell best-candidate sampling scatters anchors inside the letterforms. Heavier anchors push their neighbours away, so they earn larger cells and are reserved for the main flowers.</li>
+            <li><b>Frame.</b> Each anchor’s Voronoi cell supplies corners for a second Voronoi diagram. A few weighted Lloyd moves spread those corners evenly while the heavy sites keep their breathing room.</li>
+            <li><b>Thread.</b> A least-turn depth-first walk builds a spanning forest across the corners, preferring shallow bends and a gentle turning bias. Hobby splines turn each path into a smooth vine.</li>
+            <li><b>Assign.</b> Vine ends claim the largest nearby heavy cell with a comfortable neck angle. Every free cell then becomes a leaf on the vine edge with the deepest pocket. Leftover cells become buds or loose petals.</li>
+            <li><b>Bloom.</b> Flowers cast a fan of rays to their cell boundary and fit Bézier petals to the longest ones. Leaves follow the longest axis of their pocket. Each ornament stays inside its own cell, so neighbouring plants never collide.</li>
+          </ol>
+          <p class="method__note">The letter silhouette is applied last as an exact vector mask, keeping counters sharp and every edge pure SVG.</p>
+        </details>
+
+        <p class="credit">
+          Algorithm after <a href="https://www.media.mit.edu/projects/non-overlapping-floral-patterns/overview/" target="_blank" rel="noopener noreferrer">Lingdong Huang</a>’s <cite>Filling Arbitrary Shapes with Non-Overlapping Procedural Floral Patterns</cite>, MIT Media Lab. Set in Fraunces. Every petal, leaf and vine is vector SVG.
+        </p>
+      </section>
+
+      <section class="controls" aria-label="Compose a pattern">
+        <form id="nameForm" class="field" autocomplete="off">
+          <label for="nameInput">Your name</label>
+          <div class="field__row">
+            <input id="nameInput" name="name" type="text" value="Alex Sadler" maxlength="28" placeholder="Type a name…" autocapitalize="characters" spellcheck="false" enterkeyhint="go">
+            <button id="regrowBtn" class="btn btn--primary" type="submit" disabled>Regrow</button>
+          </div>
+        </form>
+        <div class="actions">
+          <button id="shuffleBtn" class="btn" type="button" disabled>
+            <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M3 5.5h3.2l6.4 9H17m0 0-2.2-2.2M17 14.5l-2.2 2.2M3 14.5h3.2l1.9-2.7m4.4-6.3 1.3 1.9H17m0 0-2.2-2.2M17 5.5l-2.2 2.2"/></svg>
+            New pattern
+          </button>
+          <button id="downloadBtn" class="btn" type="button" disabled>
+            <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M10 3v9m0 0-3.2-3.2M10 12l3.2-3.2M3.5 14.5v1.7a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-1.7"/></svg>
+            Download SVG
+          </button>
+        </div>
+        <p id="status" class="status" role="status" aria-live="polite">Waking the garden…</p>
+      </section>
+    </main>
+
+    <footer class="site-foot">
+      <span>Fleuron · a vector study in procedural ornament</span>
+      <a href="https://github.com/rookwood101/rookwood101.github.io" target="_blank" rel="noopener noreferrer">Source on GitHub <span aria-hidden="true">↗</span></a>
+    </footer>
+  </div>
+  <script src="assets/app.js" defer></script>
+</body>
+</html>
