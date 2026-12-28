@@ -187,10 +187,11 @@ export function createAnimator({ svg, scene, plan, onUpdate, onState }) {
 
   /* ---------- Loose petals (rare; fade in during bloom) ---------- */
 
+  const strayBase = plan.bloomWindow ? plan.bloomWindow.start : plan.stages[3].start;
   const strayRefs = [...root.querySelectorAll('.layer--strays .stray')].map((el, i) => {
     el.style.visibility = 'hidden';
     el.style.opacity = '0';
-    const appear = plan.stages[3].start + 0.5 + (i % 6) * 0.28;
+    const appear = strayBase + 0.35 + (i % 6) * 0.24;
     return { el, appear, duration: 0.9, state: 0 };
   });
 

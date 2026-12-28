@@ -11,31 +11,42 @@ export const easeOutBack = (p, overshoot = 1.35) => {
 };
 
 /**
+ * How blooming is timed relative to vine growth.
+ *
+ * - `per-vine` (default): each flower forms as a bud when its own vine arrives
+ *   and opens shortly afterwards, so blooms follow the growth across the name.
+ * - `end`: every vine finishes first; buds wait and then all blooms open in a
+ *   staggered wave over the last part of the timeline (the original behaviour).
+ */
+export const BLOOM_MODES = ['per-vine', 'end'];
+
+export function normalizeBloomMode(mode) {
+  return mode === 'end' || mode === 'after-growth' ? 'end' : 'per-vine';
+}
+
+/**
  * Build the deterministic animation timeline for the padded (Option B) scene.
  *
  * Vines grow from 28 forest roots; child vines start when their parent's tip
  * reaches the branch corner. Leaves unfurl as the growing tip passes along the
- * vine. Flowers sit folded as buds, swell, then open in a staggered wave.
+ * vine. Flowers sit folded as buds, swell, then open either right after their
+ * vine arrives (`per-vine`) or after all vines finish (`end`).
  *
  * All times are in seconds. Nothing here touches the DOM, so the plan can be
  * tested in Node and reused by any renderer.
  */
 export function buildGrowthPlan(scaffold, ornament, model, seed, options = {}) {
-  const duration = options.duration ?? 16.0;
+  const bloomMode = normalizeBloomMode(options.bloomMode);
+  const perVine = bloomMode === 'per-vine';
+  const duration = options.duration ?? (perVine ? 10.0 : 16.0);
   const rng = makeRng(seed, 'growth');
   const W = model.width;
   const H = model.height;
 
-  const stageEnds = [0.08, 0.46, 0.58, 1.0];
-  const stages = [
-    { key: 'sprout', label: 'Sprouting', start: 0, end: duration * stageEnds[0] },
-    { key: 'grow', label: 'Growing', start: duration * stageEnds[0], end: duration * stageEnds[1] },
-    { key: 'bud', label: 'Budding', start: duration * stageEnds[1], end: duration * stageEnds[2] },
-    { key: 'bloom', label: 'Blooming', start: duration * stageEnds[2], end: duration },
-  ];
-  const growthEnd = stages[1].end;
-  const bloomBase = stages[3].start + duration * 0.006;
-  const bloomLatestEnd = duration * 0.912;
+  // Growth occupies 46% of the timeline in the original `end` mode. In
+  // `per-vine` mode it gets a little more room, and flowers bloom alongside it.
+  const growthFraction = perVine ? 0.58 : 0.46;
+  const growthEnd = duration * growthFraction;
   const wave = (p) => 0.55 * (p[0] / W) + 0.45 * (p[1] / H);
 
   /* ---------- Vines: root wave + branch inheritance ---------- */
@@ -60,7 +71,7 @@ export function buildGrowthPlan(scaffold, ornament, model, seed, options = {}) {
     t.end = t.start + t.dur;
     if (t.end > maxEnd) maxEnd = t.end;
   }
-  // Compress/stretch the growth phase so the last vine tip arrives at 46%.
+  // Compress/stretch the growth phase so the last vine tip arrives at growthEnd.
   const k = maxEnd > 0 ? growthEnd / maxEnd : 1;
   for (const v of scaffold.vines) {
     const t = raw[v.id];
@@ -123,20 +134,26 @@ export function buildGrowthPlan(scaffold, ornament, model, seed, options = {}) {
   /* ---------- Main flowers ---------- */
 
   const vineStarts = new Map();
-  const vineEnds = new Map();
   for (const v of scaffold.vines) {
     if (v.startCell >= 0) vineStarts.set(v.startCell, v.id);
-    if (v.endCell >= 0) vineEnds.set(v.endCell, v.id);
   }
 
-  const bloomSchedule = (attachTime, heart, style) => {
-    let bdur;
-    if (style === 'fan') bdur = 2.0 + rng.next() * 0.36;
-    else if (style === 'rosette') bdur = 1.9 + rng.next() * 0.4;
-    else if (style === 'little') bdur = 1.25 + rng.next() * 0.35;
-    else bdur = 1.05 + rng.next() * 0.32;
-    // Waves run from the top-left toward the bottom-right of the name, with a
-    // little randomness, so the bloom sweeps across the letters until ~14.6s.
+  // Bloom length depends only on the flower style; kept separate so both
+  // scheduling modes draw the same durations from the same seeded RNG.
+  const bloomDuration = (style) => {
+    if (style === 'fan') return 2.0 + rng.next() * 0.36;
+    if (style === 'rosette') return 1.9 + rng.next() * 0.4;
+    if (style === 'little') return 1.25 + rng.next() * 0.35;
+    return 1.05 + rng.next() * 0.32;
+  };
+
+  // Original `end` mode: blooms wait for the global bloom stage and sweep
+  // across the name from top-left to bottom-right.
+  const bloomStageStart = duration * (perVine ? 0.72 : 0.58);
+  const bloomBase = bloomStageStart + duration * 0.006;
+  const bloomLatestEnd = duration * 0.912;
+  const scheduleEndBloom = (attachTime, heart, style) => {
+    const bdur = bloomDuration(style);
     let bstart = bloomBase + wave(heart) * 2.0 + rng.next() * 1.1;
     bstart = Math.min(bstart, bloomLatestEnd - bdur);
     bstart = Math.max(bstart, attachTime + 0.5, bloomBase - 0.12);
@@ -144,15 +161,27 @@ export function buildGrowthPlan(scaffold, ornament, model, seed, options = {}) {
     return { bloomStart: bstart, bloomDur: bdur };
   };
 
+  // Per-vine mode: the bud has just formed where the vine arrived, so it opens
+  // as soon as it has swollen, with only a short, slightly random pause.
+  const schedulePerVineBloom = (appearTime, swellDur, style) => {
+    const bdur = bloomDuration(style);
+    const pause = 0.16 + rng.next() * 0.34;
+    let bstart = appearTime + swellDur + pause;
+    bstart = Math.min(bstart, duration - bdur - 0.15);
+    bstart = Math.max(bstart, appearTime + 0.05);
+    return { bloomStart: bstart, bloomDur: bdur };
+  };
+
   const flowers = ornament.flowers.map((flower, index) => {
     const vt = vineTimes[flower.vine];
-    let attachT = 0.98;
-    if (vineStarts.get(flower.cell) === flower.vine) attachT = 0.03;
+    const attachT = vineStarts.get(flower.cell) === flower.vine ? 0.03 : 0.98;
     const attach = vt ? vt.start + vt.dur * attachT : growthEnd * 0.7;
-    const appear = Math.max(0.1, attach - 0.08);
-    const swellDur = 0.95 + rng.next() * 0.5;
+    const appear = Math.max(0.1, attach - (perVine ? 0.04 : 0.08));
+    const swellDur = perVine ? 0.34 + rng.next() * 0.2 : 0.95 + rng.next() * 0.5;
     const heart = [flower.heart[0], flower.heart[1]];
-    const { bloomStart, bloomDur } = bloomSchedule(attach, heart, flower.style);
+    const { bloomStart, bloomDur } = perVine
+      ? schedulePerVineBloom(appear, swellDur, flower.style)
+      : scheduleEndBloom(attach, heart, flower.style);
     const budAxis = -Math.PI * 0.5 + rng.range(-0.42, 0.42);
     return {
       index,
@@ -173,14 +202,16 @@ export function buildGrowthPlan(scaffold, ornament, model, seed, options = {}) {
     const vt = vineTimes[bud.vine];
     const attach = vt ? vt.start + vt.dur * 0.985 : growthEnd * 0.7;
     const appear = Math.max(0.1, attach - 0.06);
-    const swellDur = 0.9 + rng.next() * 0.45;
+    const swellDur = perVine ? 0.4 + rng.next() * 0.22 : 0.9 + rng.next() * 0.45;
     const heart = [bud.heart[0], bud.heart[1]];
     const origin = [bud.anchor[0], bud.anchor[1]];
     const budAxis = -Math.PI * 0.5 + rng.range(-0.62, 0.62);
     const isClosed = bud.style === 'bud';
     const { bloomStart, bloomDur } = isClosed
       ? { bloomStart: Infinity, bloomDur: 0 }
-      : bloomSchedule(attach, heart, bud.style);
+      : perVine
+        ? schedulePerVineBloom(appear, swellDur, bud.style)
+        : scheduleEndBloom(attach, heart, bud.style);
     return {
       index,
       style: bud.style,
@@ -195,10 +226,14 @@ export function buildGrowthPlan(scaffold, ornament, model, seed, options = {}) {
     };
   });
 
-  let latest = duration;
+  let latest = 0;
+  let earliestBloom = Infinity;
   for (const list of [flowers, buds]) {
     for (const b of list) {
-      if (Number.isFinite(b.bloomStart)) latest = Math.max(latest, b.bloomStart + b.bloomDur);
+      if (Number.isFinite(b.bloomStart)) {
+        latest = Math.max(latest, b.bloomStart + b.bloomDur);
+        earliestBloom = Math.min(earliestBloom, b.bloomStart);
+      }
     }
   }
   // Guard against rounding / extreme layout pushing a bloom past the end.
@@ -206,13 +241,44 @@ export function buildGrowthPlan(scaffold, ornament, model, seed, options = {}) {
   if (overflow > 0) {
     for (const b of [...flowers, ...buds]) {
       if (!Number.isFinite(b.bloomStart)) continue;
-      b.bloomStart = Math.max(0, b.bloomStart - overflow);
+      b.bloomStart = Math.max(b.appear + 0.05, b.bloomStart - overflow);
+    }
+    latest = 0;
+    earliestBloom = Infinity;
+    for (const list of [flowers, buds]) {
+      for (const b of list) {
+        if (Number.isFinite(b.bloomStart)) {
+          latest = Math.max(latest, b.bloomStart + b.bloomDur);
+          earliestBloom = Math.min(earliestBloom, b.bloomStart);
+        }
+      }
     }
   }
 
+  const bloomWindow = {
+    start: Number.isFinite(earliestBloom) ? earliestBloom : 0,
+    end: latest > 0 ? latest : duration,
+  };
+
+  const stages = perVine
+    ? [
+        { key: 'sprout', label: 'Sprouting', start: 0, end: duration * 0.08 },
+        { key: 'grow', label: 'Growing', start: duration * 0.08, end: growthEnd },
+        { key: 'bloom', label: 'Blooming', start: bloomWindow.start, end: bloomWindow.end },
+        { key: 'settle', label: 'Settling', start: bloomWindow.end, end: duration },
+      ]
+    : [
+        { key: 'sprout', label: 'Sprouting', start: 0, end: duration * 0.08 },
+        { key: 'grow', label: 'Growing', start: duration * 0.08, end: growthEnd },
+        { key: 'bud', label: 'Budding', start: growthEnd, end: duration * 0.58 },
+        { key: 'bloom', label: 'Blooming', start: duration * 0.58, end: duration },
+      ];
+
   return {
+    bloomMode,
     duration,
     stages,
+    bloomWindow,
     growthEnd,
     vines: vineTimes,
     sprouts,

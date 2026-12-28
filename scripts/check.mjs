@@ -228,19 +228,36 @@ function checkVariant(variant, key, model) {
 function checkPlan(plan, ornament, seed) {
   const issues = [];
   const T = plan.duration;
+  const perVine = plan.bloomMode === 'per-vine';
   const inside = (value, name) => {
     if (!Number.isFinite(value) || value < -1e-6 || value > T + 1e-6) {
       issues.push(`${name} out of range (${value})`);
     }
   };
-  // Stages are ordered, contiguous, and end at the duration.
-  let cursor = 0;
-  for (const stage of plan.stages) {
-    if (Math.abs(stage.start - cursor) > 1e-6) issues.push(`stage ${stage.key} is not contiguous`);
-    if (stage.end <= stage.start) issues.push(`stage ${stage.key} has no length`);
-    cursor = stage.end;
+  // Stages: in `end` mode the four phases are contiguous. In `per-vine` mode
+  // growth and blooming deliberately overlap, then a settle phase closes out.
+  if (!perVine) {
+    let cursor = 0;
+    for (const stage of plan.stages) {
+      if (Math.abs(stage.start - cursor) > 1e-6) issues.push(`stage ${stage.key} is not contiguous`);
+      if (stage.end <= stage.start) issues.push(`stage ${stage.key} has no length`);
+      cursor = stage.end;
+    }
+    if (Math.abs(cursor - T) > 1e-6) issues.push('stages do not cover the full duration');
+    if (plan.stages.map((s) => s.key).join(',') !== 'sprout,grow,bud,bloom') issues.push('unexpected end-mode stages');
+  } else {
+    if (plan.stages.map((s) => s.key).join(',') !== 'sprout,grow,bloom,settle') issues.push('unexpected per-vine stages');
+    const [sprout, grow, bloom, settle] = plan.stages;
+    if (Math.abs(sprout.start) > 1e-6 || Math.abs(sprout.end - grow.start) > 1e-6) issues.push('sprout/grow stages are not contiguous');
+    if (Math.abs(grow.end - plan.growthEnd) > 1e-6) issues.push('grow stage does not end at growthEnd');
+    if (Math.abs(bloom.start - plan.bloomWindow.start) > 1e-6 || Math.abs(bloom.end - plan.bloomWindow.end) > 1e-6) {
+      issues.push('bloom stage does not match the bloom window');
+    }
+    if (Math.abs(settle.start - bloom.end) > 1e-6 || Math.abs(settle.end - T) > 1e-6) issues.push('settle stage does not close the timeline');
+    if (bloom.end <= bloom.start) issues.push('bloom stage has no length');
+    if (settle.end <= settle.start) issues.push('settle stage has no length');
+    if (!(bloom.start < plan.growthEnd)) issues.push('per-vine blooms should begin while vines are still growing');
   }
-  if (Math.abs(cursor - T) > 1e-6) issues.push('stages do not cover the full duration');
 
   // Vines: every rendered vine has a timing, children start after their parent.
   const byId = new Map(plan.vines.filter(Boolean).map((v) => [v.id, v]));
@@ -276,10 +293,11 @@ function checkPlan(plan, ornament, seed) {
 
   // Leaves: every leaf has a timing, unfurls after growth starts, ends in the timeline.
   if (plan.leaves.length !== ornament.leaves.length) issues.push('leaf plan length mismatch');
+  const leafEndLimit = perVine ? plan.growthEnd + 1.1 : T * 0.62;
   for (const [i, l] of plan.leaves.entries()) {
     inside(l.start, `leaf ${i} start`);
     if (l.dur <= 0) issues.push(`leaf ${i} has non-positive unfurl duration`);
-    if (l.start + l.dur > T * 0.62) issues.push(`leaf ${i} ends too late (${(l.start + l.dur).toFixed(2)}s)`);
+    if (l.start + l.dur > leafEndLimit) issues.push(`leaf ${i} ends too late (${(l.start + l.dur).toFixed(2)}s)`);
     if (!Number.isFinite(l.leafAngle) || !Number.isFinite(l.tilt)) issues.push(`leaf ${i} has invalid angle`);
   }
 
@@ -292,16 +310,30 @@ function checkPlan(plan, ornament, seed) {
     inside(f.bloomStart + f.bloomDur, `flower ${i} bloomEnd`);
     if (f.bloomStart < f.appear + 0.4) issues.push(`flower ${i} blooms before its bud can form`);
     if (f.bloomDur < 0.9) issues.push(`flower ${i} bloom too fast`);
-    if (f.bloomStart < plan.stages[2].start - 0.2) issues.push(`flower ${i} opens before bud phase`);
     if (f.bloomStart + f.bloomDur > T - 0.05) issues.push(`flower ${i} opens past the end`);
+    if (perVine) {
+      // A flower must open soon after its own vine arrives — not in a final wave.
+      if (f.bloomStart - f.appear > 1.6) issues.push(`flower ${i} waits ${(f.bloomStart - f.appear).toFixed(2)}s after its vine arrives`);
+    } else {
+      if (f.bloomStart < plan.stages[2].start - 0.2) issues.push(`flower ${i} opens before bud phase`);
+      if (f.bloomStart < plan.growthEnd) issues.push(`flower ${i} opens before every vine finishes`);
+    }
     const flower = ornament.flowers[i];
     if (!flower.petals.length) issues.push(`flower ${i} has no petals`);
     for (const petal of flower.petals) {
       if (!petal.base || !petal.tip) issues.push(`flower ${i} petal missing base/tip`);
     }
   }
-  if (plan.flowers.length && plan.flowers.every((f) => f.bloomStart < plan.stages[3].start)) {
-    issues.push('no flower blooms during the bloom stage');
+  if (plan.flowers.length) {
+    if (!perVine && plan.flowers.every((f) => f.bloomStart < plan.stages[3].start)) {
+      issues.push('no flower blooms during the bloom stage');
+    }
+    if (perVine) {
+      const duringGrowth = plan.flowers.filter((f) => f.bloomStart < plan.growthEnd).length;
+      if (duringGrowth < plan.flowers.length * 0.4) issues.push('too few flowers bloom while vines are still growing');
+      const finishedEarly = plan.flowers.filter((f) => f.bloomStart + f.bloomDur < T - 1.2).length;
+      if (finishedEarly < plan.flowers.length * 0.5) issues.push('per-vine blooms should finish well before the timeline ends');
+    }
   }
   // At least some flowers are spaced out across the bloom window.
   const starts = plan.flowers.map((f) => f.bloomStart);
@@ -315,9 +347,13 @@ function checkPlan(plan, ornament, seed) {
     inside(b.appear, `bud ${i} appear`);
     if (b.closed) {
       if (b.bloomStart !== Infinity) issues.push(`closed bud ${i} should not have a bloom start`);
+      if (b.appear + b.swellDur > T - 0.05) issues.push(`closed bud ${i} swells past the end`);
     } else {
       inside(b.bloomStart, `bud ${i} bloomStart`);
       inside(b.bloomStart + b.bloomDur, `bud ${i} bloomEnd`);
+      if (b.bloomStart < b.appear + 0.4) issues.push(`little bud ${i} blooms before its bud can form`);
+      if (perVine && b.bloomStart - b.appear > 1.6) issues.push(`little bud ${i} waits too long after its vine arrives`);
+      if (!perVine && b.bloomStart < plan.growthEnd) issues.push(`little bud ${i} opens before every vine finishes`);
       if (b.bloomStart + b.bloomDur > T - 0.05) issues.push(`bud ${i} opens past the end`);
     }
   }
@@ -337,9 +373,12 @@ function run(name, seed) {
   }
   const planT0 = performance.now();
   const plan = buildGrowthPlan(result.padded.scaffold, result.padded.ornament, result.model, seed);
+  const endPlan = buildGrowthPlan(result.padded.scaffold, result.padded.ornament, result.model, seed, { bloomMode: 'end' });
   const planMs = performance.now() - planT0;
-  const planIssues = checkPlan(plan, result.padded.ornament, seed);
-  for (const issue of planIssues) issues.push(`plan: ${issue}`);
+  for (const [label, p] of [['plan', plan], ['plan(end)', endPlan]]) {
+    const planIssues = checkPlan(p, result.padded.ornament, seed);
+    for (const issue of planIssues) issues.push(`${label}: ${issue}`);
+  }
   return {
     name: result.name,
     seed,
@@ -348,6 +387,7 @@ function run(name, seed) {
     timings: result.timings,
     variants,
     plan,
+    endPlan,
     issues,
     spillSvg: result.spill.svg,
     paddedSvg: result.padded.svg,
@@ -380,7 +420,7 @@ for (const [name, seed] of cases) {
       `✓ ${tag} · ${Math.round(r.ms)}ms + plan ${Math.round(r.planMs)}ms\n` +
         `    A spill : ${a.counts.flowers} flowers, ${a.counts.leaves} leaves, ${a.counts.buds} buds, ${a.counts.vines} vines · ${a.checkedShapes} shapes in-cell\n` +
         `    B padded: ${b.counts.flowers} flowers, ${b.counts.leaves} leaves, ${b.counts.buds} buds, ${b.counts.vines} vines · ${b.checkedShapes} shapes in-cell · min glyph clearance ${b.minGlyphClearance.toFixed(2)}px\n` +
-        `    Timeline: ${r.plan.duration}s · ${r.plan.counts.roots} seedling roots, ${r.plan.counts.leaves} leaves, ${r.plan.counts.flowers} flowers, ${r.plan.counts.buds} buds · bloom ${Math.min(...r.plan.flowers.map((f) => f.bloomStart)).toFixed(1)}–${Math.max(...r.plan.flowers.map((f) => f.bloomStart + f.bloomDur)).toFixed(1)}s`,
+        `    Timeline: per-vine ${r.plan.duration}s · ${r.plan.counts.roots} seedling roots, ${r.plan.counts.leaves} leaves, ${r.plan.counts.flowers} flowers, ${r.plan.counts.buds} buds · bloom ${Math.min(...r.plan.flowers.map((f) => f.bloomStart)).toFixed(1)}–${Math.max(...r.plan.flowers.map((f) => f.bloomStart + f.bloomDur)).toFixed(1)}s · end-mode bloom ${Math.min(...r.endPlan.flowers.map((f) => f.bloomStart)).toFixed(1)}–${Math.max(...r.endPlan.flowers.map((f) => f.bloomStart + f.bloomDur)).toFixed(1)}s`,
     );
   }
 }
@@ -390,6 +430,8 @@ const again = run('Alex Sadler', 100);
 assert.equal(again.spillSvg, baseline.spillSvg, 'spill variant is not deterministic');
 assert.equal(again.paddedSvg, baseline.paddedSvg, 'padded variant is not deterministic');
 assert.equal(JSON.stringify(again.plan), JSON.stringify(baseline.plan), 'growth timeline is not deterministic');
+assert.equal(JSON.stringify(again.endPlan), JSON.stringify(baseline.endPlan), 'end-mode growth timeline is not deterministic');
+assert.notEqual(JSON.stringify(baseline.plan), JSON.stringify(baseline.endPlan), 'per-vine and end bloom timings should differ');
 console.log('✓ Determinism: same name + seed produces byte-identical SVG and an identical growth timeline');
 
 // Different seed => different artwork.

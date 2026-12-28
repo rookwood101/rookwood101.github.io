@@ -74,7 +74,6 @@ export function renderSvg(model, scene, options = {}) {
 <title id="art-title">${xml(title)}</title>
 <desc id="art-desc">${xml(desc)}</desc>
 <style>
-  .paper{fill:url(#paper-glow)}
   .leaf-body{stroke-width:${sw(1.55)};stroke-linejoin:round}
   .leaf-vein{fill:none;stroke-linecap:round;opacity:.62}
   .leaf-vein--mid{stroke-width:${sw(1.25)}}
@@ -88,14 +87,6 @@ export function renderSvg(model, scene, options = {}) {
   .flower-center .curl-dot{stroke-width:${sw(1.05)}}
   .flower-center .disc{stroke-width:${sw(1.35)}}
 </style>
-<defs>
-  <radialGradient id="paper-glow" cx="50%" cy="44%" r="72%">
-    <stop offset="0%" stop-color="#faf4e8"/>
-    <stop offset="62%" stop-color="${PALETTE.paper}"/>
-    <stop offset="100%" stop-color="#eee3cf"/>
-  </radialGradient>
-</defs>
-<rect class="paper" x="0" y="0" width="${W}" height="${H}" fill="url(#paper-glow)"/>
 <g class="artwork">
   <g class="layer layer--leaves">${leafPaths}</g>
   <g class="layer layer--veins">${veinGroups}</g>
