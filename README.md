@@ -1,39 +1,48 @@
-# Fleuron — a name, in bloom
+# Alex Sadler — a name, in bloom
 
 **Live:** [rookwood101.github.io](https://rookwood101.github.io/)
 
-Non-overlapping procedural floral lettering in pure vector SVG, generated in the browser. A name is planted letter by letter with the algorithm behind Lingdong Huang’s [Filling Arbitrary Shapes with Non-Overlapping Procedural Floral Patterns](https://www.media.mit.edu/projects/non-overlapping-floral-patterns/overview/) (MIT Media Lab), then dressed in an original botanical palette.
+A minimal personal page with one centrepiece: an animated, non-overlapping floral rendering of “Alex Sadler”, grown in the browser as pure vector SVG. The pattern follows the algorithm behind Lingdong Huang’s [Filling Arbitrary Shapes with Non-Overlapping Procedural Floral Patterns](https://www.media.mit.edu/projects/non-overlapping-floral-patterns/overview/) (MIT Media Lab), in an original botanical palette.
 
-The current study shows **two unclipped edge treatments side by side**, both at **half-scale units** (4× the anchor density of the original study, so twice as many rows of plants fit into each letter):
+The visible text is deliberately tiny: a heading, a one-line attribution, and the plain sentence “I'm a software engineer in Cambridge, UK”. Everything else on the page is the artwork and four icon-only controls (play/pause, replay, timeline, download final SVG).
 
-- **Option A · Let it spill outside** — no mask, no crop. Voronoi cells at the rim are bounded by guard sites on a halo 18 px beyond the glyph, so whole flowers, leaves and vines finish outside the letters. The silhouette gets plush and letters lean into each other.
-- **Option B · Tucked inside with padding** — the glyph is eroded inward by 3 px and anchors are sampled strictly inside that inset region. Guard sites on the inset boundary hold the rim, so every vine, leaf, petal and flower centre is generated whole and stays inside the padded letter. Measured minimum clearance for a vine centreline is ≈ 2.8–3.1 px from the original glyph edge; shape outlines sit ≈ 5 px inside.
+![Alex Sadler — animated floral lettering in full bloom](docs/preview.jpg)
 
-![Fleuron — two unclipped floral lettering options for Alex Sadler](docs/preview.jpg)
+## The artwork
 
-## How it grows
+- **Option B · padded inside**, half-scale units: the glyph is eroded inward by 3 px, anchors are sampled strictly inside that inset region, and invisible guard sites on the inset boundary hold every convex Voronoi cell inside it. Nothing is clipped by a mask; every vine, leaf, petal, centre and stroke finishes inside the padded letter.
+- **Half-scale density:** four times the anchor density of the first study (linear unit ≈ 50%). For seed 1 the scene has 130 blossoms, 731 leaves, 45 buds and 522 vines inside 906 cells.
+- **Palette:** coral, dusty rose, marigold, plum and teal petals; mint, sage, olive, fern and eucalyptus leaves; deep-green vines on warm paper.
+- **Typeface:** Fraunces Black (soft, 72 pt optical size), bundled under the OFL.
+- Option A (spill-out) is still implemented in `src/variants.js` and covered by the tests, but the live page shows the chosen padded option.
 
-1. **Lettering.** The name is set in a bundled cut of Fraunces (Black, soft, 72 pt optical size). `opentype.js` converts the glyphs to outlines; Clipper resolves overlapping variable-font contours (non-zero winding) into one clean vector shape with true counters.
-2. **Plant.** Weighted Mitchell best-candidate sampling places anchors inside the working shape. Heavier anchors push candidates away, so they receive larger Voronoi cells and are reserved for flowers. A scanline occupancy grid keeps sampling fast.
-3. **Frame.** A Voronoi diagram (Delaunay dual via `d3-delaunay`) gives cell corners and edges. A Voronoi of those corners plus three weighted Lloyd iterations evens out corner spacing while heavy sites keep their breathing room. Corner moves are kept only if every affected cell stays convex, and rim corners are pinned.
-4. **Thread.** A least-turn walk builds a spanning forest over the corner graph, preferring shallow bends with a gentle turning bias. Each path becomes a Hobby-spline vine. For Option B, the spline tension is tightened automatically until the whole curve stays inside the padded shape.
-5. **Assign.** Free vine ends either take a heavy flower cell (largest eligible cell with a comfortable neck angle) or a bud. Every remaining free cell becomes a leaf on the deepest vine edge of that cell. Leftovers become loose petals.
-6. **Bloom.** Each flower fans rays from its throat to its cell boundary, keeps long hits, then fits layered Bézier petals inside the cell. Leaves follow the long axis of their pocket with a midrib and alternating side veins. Every ornament is generated whole inside its own convex Voronoi cell, so plants in neighbouring cells never overlap.
-7. **Edge.** Option A puts invisible guard sites on an outward halo 18 px beyond the glyph: real cells can spill past the letters but cannot run off to the canvas edge. Option B puts guard sites on the inset boundary (3 px erosion, 3.6 px site clearance), which leaves a clean paper margin between every plant and the glyph edge. Neither option uses an SVG mask or clip path.
+## The animation
 
-Each pattern is deterministic from `name + seed`. The same URL reproduces byte-identical SVG for both options, and every petal, leaf, vein and vine is a vector path — no bitmaps and no runtime network requests.
+A 16-second deterministic growth timeline is built from the scene geometry (`src/growth.js`) and played by a small SVG animator (`src/animator.js`). All motion uses transforms, stroke-dash reveals and opacity on the same static SVG — geometry is never recalculated mid-playback.
 
-## Current stage: static study
+| Stage | Time | What happens |
+| --- | --- | --- |
+| **Sprout** | 0–1.28 s | 28 tiny two-leaf seedlings fade in at the roots of the spanning forest. |
+| **Grow** | 1.28–7.36 s | Vines extend tip-first from each root; a branch starts when its parent tip reaches the branch corner. Leaves unfurl in sequence as the tip passes their attachment point. |
+| **Bud** | 7.36–9.28 s | Every flower sits folded into a coloured, plump bud whose petals swell; closed buds pop out at the vine tips; all leaves are out. |
+| **Bloom** | 9.28–16 s | Buds open in staggered waves moving across the name. Petals rotate from the bud axis and unfold with a slight spring, outer whorl before inner, then flower centres and curls scale in. The pattern settles in full bloom. |
 
-This repository contains **Stage 1, the still artwork**, now with both edge treatments, for review. The planned Stage 2 adds growth animation on top of the same geometry and seed:
+- **Autoplay:** starts about half a second after the artwork is generated; the cream card is blank at t=0 (no flash of the finished picture).
+- **Controls (icon-only, under the art):** play/pause, replay from seedlings, a native timeline slider for scrubbing, and a download button that saves the clean, unanimated final SVG (`alex-sadler-floral.svg`).
+- **Reduced motion:** with `prefers-reduced-motion: reduce`, the page loads directly on the finished still at 16 s; pressing play still starts the animation on request.
+- **Tiny details:** the seedling sprout layer, initial hidden states and all leaf/petal transforms are injected/applied at runtime only. The downloaded and pre-rendered SVG stays clean.
 
-- seedlings and tiny shoots emerge,
-- vines grow tip-first with leaves unfurling in sequence,
-- buds swell as the vine completes each section,
-- flowers bloom in staggered waves,
-- the finished pattern settles.
+## How the pattern is grown
 
-The scene already retains what that needs: vine centerlines as cubic segments plus polylines, per-vine flower/bud attachments, leaf anchors and tips, and each petal’s base/tip. No geometry regeneration will be required.
+1. **Lettering.** The name is set in Fraunces; `opentype.js` converts it to outlines; `clipper-lib` resolves overlapping variable-font contours (non-zero winding) into one clean vector shape with true counters, then erodes it inward by 3 px for the padded option.
+2. **Plant.** Weighted Mitchell best-candidate sampling places anchors inside the inset shape. Heavier anchors push candidates away, earning larger Voronoi cells reserved for flowers. A scanline occupancy grid keeps sampling fast.
+3. **Frame.** A Voronoi diagram (Delaunay dual via `d3-delaunay`) supplies corners and edges. A Voronoi of those corners plus three weighted Lloyd iterations evens out corner spacing while heavy sites keep their room. Corner moves are kept only if every affected cell stays convex, and rim corners stay pinned.
+4. **Thread.** A least-turn walk builds a spanning forest over the corner graph, preferring shallow bends with a gentle turning bias. Each path becomes a Hobby-spline vine, tightened automatically until the curve stays inside the padded shape. The same walk records parent paths, branch corners and where each cell edge sits along its vine — that metadata drives growth timing.
+5. **Assign.** Free vine ends take a heavy flower cell (largest eligible cell with a comfortable neck angle) or a bud. Every remaining cell becomes a leaf on its deepest vine edge; leftovers become loose petals.
+6. **Bloom.** Flowers cast a ray fan to their cell boundary and fit layered Bézier petals inside the cell; leaves follow their pocket’s long axis. Every ornament is generated whole inside its own convex cell, so neighbouring plants cannot collide.
+7. **Animate.** Roots sprout in a spatial wave; children inherit growth from their parent’s tip; leaves emerge as the tip passes; buds swell; blooms open across the name. No geometry is recomputed and no masks or clips are used.
+
+Each name + seed is deterministic. The page pins “Alex Sadler”, seed 1. No runtime network requests and no bitmaps.
 
 ## Try it locally
 
@@ -45,64 +54,54 @@ npm run build
 npm run serve          # http://127.0.0.1:4173
 ```
 
-Open the URL over HTTP; the typeface is fetched with `fetch()`, so opening `index.html` directly from the file system will not work.
-
-### Controls
-
-- **Your name** + **Regrow**: grow a fresh pair of patterns for the name in the field (up to 28 characters; characters missing from the font are skipped with a note).
-- **New pattern**: keep the name, change the seed. Both options regrow together.
-- **Download button on each plate**: save Option A or Option B as a self-contained SVG (vector paths, embedded styles and paper background, no mask or clip path).
-- **URL state**: `?name=Alex%20Sadler&seed=1` — share or reload to reproduce both patterns.
-
-The default landing uses seed `1` for “Alex Sadler”. The page ships pre-built (`assets/app.js`), so GitHub Pages serves it straight from the repository root with no build step.
+Open over HTTP; the typeface is loaded with `fetch()`, so opening `index.html` from the file system will not work. The page ships pre-built (`assets/app.js`); GitHub Pages serves the repository root with no build step.
 
 ## Verify
 
 ```bash
-npm test               # geometry, containment, determinism and speed sweep for both options
-npm run check:page     # end-to-end in headless Chromium, including mobile/tablet layout + SVG downloads
+npm test               # geometry + growth-plan + determinism sweep (11 cases)
+npm run check:page     # end-to-end animation checks in headless Chromium
 ```
 
-`npm test` runs 11 seeded cases (eight for “Alex Sadler” plus other name lengths) through the full pipeline and checks that, for both options:
+`npm test` runs 11 seeded cases through the full pipeline and checks, for the padded scene, geometry containment and glyph clearance for both options plus the animation plan:
 
-- every cell anchor and cell vertex stays inside its working shape (outer halo for A, inset glyph for B),
-- no SVG mask or clip path is used and no invalid numbers appear,
-- every assigned flower / bud / loose-petal cell receives its ornament,
-- every leaf, petal, loose petal and flower centre stays inside its own cell,
-- for Option B, every petal/leaf/centre point stays at least 3.8 px inside the glyph (plus centre radius) and every vine centreline at least 2.4 px inside; measured minimums are ≈ 5 px and ≈ 3 px respectively,
-- nothing touches the canvas edge, and
-- the same name + seed produces byte-identical SVG for both options while different seeds produce different art.
+- every cell anchor and vertex stays inside its working shape; no SVG mask or clip path is used,
+- every leaf, petal, centre and vine stays inside its cell; padded ornament points keep ≥ 3.8 px glyph clearance (measured ≈ 5 px) and vine centrelines ≥ 2.4 px (measured ≈ 3 px),
+- every rendered vine / leaf / flower / bud has a valid timing; children start after parents; leaves finish before the bud phase ends; every flower and little bud opens completely by the end; blooms are staggered and all stages are contiguous,
+- the same name + seed produces byte-identical SVGs and an identical growth timeline.
 
-`npm run check:page` starts its own local server, opens the page in Chromium at desktop, tablet and 390 px phone widths, exercises name changes, new-pattern, reload determinism, unsupported characters and both SVG downloads, and confirms there are no console errors or external requests. It needs Playwright’s headless Chromium (`npx playwright install chromium-headless-shell`).
+`npm run check:page` starts its own local server and opens the page in Chromium at desktop, phone and tablet widths. It verifies that the visible text is exactly the heading, attribution and bio; that playback autoplays, pauses, scrubs, replays and stops at 16 s; that the four stages show the right DOM state (sprouts → growing vines/leaves → folded buds → staggered bloom → full bloom); that the downloaded SVG is clean and unanimated; that icon controls are labelled; that reduced-motion loads the final still; and that there are no console errors, external requests or horizontal overflow. It needs Playwright’s headless Chromium (`npx playwright install chromium-headless-shell`).
 
 ## Project layout
 
 ```
-index.html               page shell
+index.html               minimal page: heading, small attribution, art + player, plain bio
 assets/
-  styles.css             page UI
-  app.js                 bundled generator (built from src/)
+  styles.css             minimal page styling and icon-only player
+  app.js                 bundled generator + animator (built from src/)
   Fraunces-BlackSoft.ttf static cut of Fraunces (OFL)
   Fraunces-OFL.txt       font licence
   favicon.svg
 src/
-  main.js                page state, controls, URL, SVG downloads
-  variants.js            the two edge-treatment configs + build entry
+  main.js                page boot, player wiring, download
+  variants.js            Option A/B configs, buildVariants for tests, buildPaddedScene for the page
+  growth.js              deterministic 16 s growth/bloom timeline
+  animator.js            SVG DOM animator (vine reveals, leaf unfurls, bud swell, petal opening)
   glyphs.js              name layout, outline cleaning, inset/halo shapes, fast inside/distance helpers
   algorithm.js           sampling, guarded Voronoi cells, convex-safe relaxation, spanning forest, Hobby vines
-  voronoi.js             d3-delaunay wrapper, ray casting, small linear algebra helpers
+  voronoi.js             d3-delaunay wrapper, ray casting, tridiagonal solver
   ornament.js            leaves, flower styles, buds, loose petals, containment fitting
-  render.js              SVG string rendering (no mask, no clipping)
+  render.js              clean unclipped SVG rendering
   palette.js             botanical palette and seeded colour bags
   geom.js, rng.js        vector helpers and deterministic RNG
 scripts/
-  check.mjs              geometry + determinism tests for both variants
-  browser-check.mjs      end-to-end page checks
+  check.mjs              geometry, plan and determinism tests
+  browser-check.mjs      end-to-end animation/page checks
 docs/preview.jpg         README preview
 ```
 
 ## Credits
 
-- **Algorithm:** Lingdong Huang, *Filling Arbitrary Shapes with Non-Overlapping Procedural Floral Patterns*, MIT Media Lab. Original sketches: [orntxt.dh](https://github.com/LingDong-/dither-sketches/blob/main/orntxt.dh) (font demo) and [ornalt.dh](https://github.com/LingDong-/dither-sketches/blob/main/ornalt.dh) (presets) in Dither. This is an independent JavaScript/SVG implementation of the published ideas; ornament shapes, palette, edge treatments and typesetting are original.
-- **Typeface:** Fraunces by Undercase Type (Phaedra Charles, Flavia Zimbardi), SIL Open Font License 1.1. The bundled static instance is Black, `opsz 72`, `SOFT 100`, `WONK 0`, cut from the upstream variable font.
+- **Algorithm:** Lingdong Huang, *Filling Arbitrary Shapes with Non-Overlapping Procedural Floral Patterns*, MIT Media Lab. Original sketches: [orntxt.dh](https://github.com/LingDong-/dither-sketches/blob/main/orntxt.dh) and [ornalt.dh](https://github.com/LingDong-/dither-sketches/blob/main/ornalt.dh). This is an independent JavaScript/SVG implementation of the published ideas; ornament shapes, palette, edge treatments, growth animation and typesetting are original.
+- **Typeface:** Fraunces by Undercase Type, SIL Open Font License 1.1. Bundled static instance: Black, `opsz 72`, `SOFT 100`, `WONK 0`.
 - **Runtime libraries:** `opentype.js`, `d3-delaunay` (with `delaunator` and `robust-predicates`), `clipper-lib`. Notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -40,22 +40,26 @@ export function renderSvg(model, scene, options = {}) {
 
   const leafPaths = scene.leaves
     .map(
-      (leaf) =>
-        `<g class="leaf" data-cell="${leaf.cell}" data-style="${leaf.style}"><path class="leaf-body" d="${leaf.d}" fill="${leaf.fill}" stroke="${leaf.stroke}"/></g>`,
+      (leaf, i) =>
+        `<g class="leaf" data-index="${i}" data-cell="${leaf.cell}" data-style="${leaf.style}"><path class="leaf-body" d="${leaf.d}" fill="${leaf.fill}" stroke="${leaf.stroke}"/></g>`,
     )
     .join('');
 
-  const veinPaths = scene.leaves
-    .flatMap((leaf) =>
-      leaf.veins.map(
-        (v) =>
-          `<path class="leaf-vein ${v.strong ? 'leaf-vein--mid' : 'leaf-vein--side'}" d="${v.d}" stroke="${leaf.veinStroke}"/>`,
-      ),
-    )
+  const veinGroups = scene.leaves
+    .map((leaf, i) => {
+      if (!leaf.veins.length) return '';
+      const paths = leaf.veins
+        .map(
+          (v) =>
+            `<path class="leaf-vein ${v.strong ? 'leaf-vein--mid' : 'leaf-vein--side'}" d="${v.d}" stroke="${leaf.veinStroke}"/>`,
+        )
+        .join('');
+      return `<g class="leaf-veins" data-leaf="${i}">${paths}</g>`;
+    })
     .join('');
 
-  const vineEdges = scene.vines.map((v) => `<path class="vine-edge" d="${v.d}"/>`).join('');
-  const vineCores = scene.vines.map((v) => `<path class="vine-core" d="${v.d}"/>`).join('');
+  const vineEdges = scene.vines.map((v) => `<path class="vine-edge" data-vine-id="${v.id}" d="${v.d}"/>`).join('');
+  const vineCores = scene.vines.map((v) => `<path class="vine-core" data-vine-id="${v.id}" d="${v.d}"/>`).join('');
 
   const flowerMarkup = scene.flowers.map((fl, i) => renderFlower(fl, i)).join('');
   const budMarkup = scene.buds.map((fl, i) => renderFlower(fl, i)).join('');
@@ -94,7 +98,7 @@ export function renderSvg(model, scene, options = {}) {
 <rect class="paper" x="0" y="0" width="${W}" height="${H}" fill="url(#paper-glow)"/>
 <g class="artwork">
   <g class="layer layer--leaves">${leafPaths}</g>
-  <g class="layer layer--veins">${veinPaths}</g>
+  <g class="layer layer--veins">${veinGroups}</g>
   <g class="layer layer--vines"><g class="vine-edges">${vineEdges}</g><g class="vine-cores">${vineCores}</g></g>
   <g class="layer layer--strays">${strayMarkup}</g>
   <g class="layer layer--flowers">${flowerMarkup}</g>

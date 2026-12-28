@@ -1,5 +1,5 @@
-// End-to-end check in headless Chromium. Starts its own tiny static server.
-// Run with: npm run check:page
+// End-to-end checks for the minimal page and the Option B growth animation.
+// Starts its own tiny static server. Run with: npm run check:page
 // (Needs Playwright's Chromium: npx playwright install chromium-headless-shell)
 import http from 'node:http';
 import fs from 'node:fs';
@@ -9,6 +9,9 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SHOTS = process.env.SAVE_SHOTS ? path.join(ROOT, 'test-output') : null;
+if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
+
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -44,7 +47,7 @@ const { port } = server.address();
 const base = `http://127.0.0.1:${port}/`;
 
 const browser = await chromium.launch({ headless: true });
-const context = await browser.newContext({ viewport: { width: 1440, height: 1100 }, acceptDownloads: true });
+const context = await browser.newContext({ viewport: { width: 1440, height: 960 }, acceptDownloads: true });
 const page = await context.newPage();
 const errors = [];
 const external = [];
@@ -62,313 +65,416 @@ page.on('request', (req) => {
 const ready = () =>
   page.waitForFunction(
     () =>
+      window.__floralAnimator &&
       window.__floral &&
-      window.__floral.variants &&
-      window.__floral.variants.spill.svg &&
-      window.__floral.variants.padded.svg &&
-      document.getElementById('artA').getAttribute('aria-busy') === 'false',
+      document.getElementById('art').getAttribute('aria-busy') === 'false' &&
+      !document.getElementById('playBtn').disabled,
     null,
     { timeout: 30000 },
   );
 
-const snapshot = () =>
+const state = () => page.evaluate(() => window.__floralAnimator.getState());
+
+const animCounts = () =>
   page.evaluate(() => {
-    const f = window.__floral;
+    const q = (s) => [...document.querySelectorAll(s)];
+    const hidden = (el) => el.style.visibility === 'hidden' || getComputedStyle(el).visibility === 'hidden';
+    const edges = q('.vine-edge');
     return {
-      name: f.name,
-      seed: f.seed,
-      patternNo: f.patternNo,
-      counts: { spill: { ...f.variants.spill.counts }, padded: { ...f.variants.padded.counts } },
-      stats: { spill: { ...f.variants.spill.scaffold.stats }, padded: { ...f.variants.padded.scaffold.stats } },
-      svgs: { spill: f.variants.spill.svg, padded: f.variants.padded.svg },
-      dom: { spill: document.getElementById('artA').innerHTML, padded: document.getElementById('artB').innerHTML },
-      captionNames: [document.getElementById('captionNameA').textContent, document.getElementById('captionNameB').textContent],
-      captionNos: [document.getElementById('captionNoA').textContent, document.getElementById('captionNoB').textContent],
-      statValues: {
-        spill: ['A'].map((k) => ['Flowers', 'Leaves', 'Buds', 'Vines'].map((n) => Number(document.getElementById(`stat${n}${k}`).textContent)))[0],
-        padded: ['B'].map((k) => ['Flowers', 'Leaves', 'Buds', 'Vines'].map((n) => Number(document.getElementById(`stat${n}${k}`).textContent)))[0],
-      },
-      title: document.title,
-      status: document.getElementById('status').textContent,
-      url: location.search,
-      timings: f.timings,
+      leavesVisible: q('.layer--leaves .leaf').filter((el) => !hidden(el)).length,
+      leafTransforms: q('.layer--leaves .leaf[transform]').length,
+      veinsOpaque: q('.layer--veins .leaf-veins').filter((el) => el.style.opacity === '').length,
+      vinesGrowing: edges.filter((el) => el.style.opacity === '1').length,
+      vinesSolid: edges.filter((el) => el.style.opacity === '' && !el.style.strokeDasharray).length,
+      flowersVisible: q('.layer--flowers .flower').filter((el) => !hidden(el)).length,
+      centersVisible: q('.layer--flowers .flower-center').filter((el) => el.style.visibility === 'visible').length,
+      flowerTransforms: q('.layer--flowers .petal[transform], .layer--flowers .flower-center[transform], .layer--flowers .flower[transform]').length,
+      budsVisible: q('.layer--buds .flower').filter((el) => !hidden(el)).length,
+      sprouts: q('.layer--sprouts .sprout').length,
+      sproutsVisible: q('.layer--sprouts .sprout').filter(
+        (el) => el.style.visibility === 'visible' && parseFloat(el.style.opacity || '1') > 0.02,
+      ).length,
     };
   });
 
 await page.goto(base, { waitUntil: 'domcontentloaded' });
 await ready();
-await page.waitForTimeout(200);
 
-/* ---------- 1. Default landing state ---------- */
-let snap = await snapshot();
-assert.equal(snap.name, 'ALEX SADLER');
-assert.equal(snap.seed, 1);
-assert.equal(snap.patternNo, '0001');
-assert.equal(snap.url, '?name=ALEX%20SADLER&seed=1');
-assert.equal(snap.title, 'Alex Sadler in bloom — Fleuron');
-assert.deepEqual(snap.captionNames, ['ALEX SADLER', 'ALEX SADLER']);
-assert.deepEqual(snap.captionNos, ['No. 0001', 'No. 0001']);
-assert.match(snap.status, /Pattern No\. 0001 planted/);
-for (const key of ['spill', 'padded']) {
-  assert.deepEqual(snap.statValues[key], [snap.counts[key].flowers, snap.counts[key].leaves, snap.counts[key].buds, snap.counts[key].vines]);
-  assert.ok(snap.counts[key].flowers >= 80 && snap.counts[key].leaves >= 400, `${key} counts look too sparse`);
-  assert.ok(!/<mask|clip-path|clipPath/.test(snap.svgs[key]), `${key} SVG must not use masks or clipping`);
-  assert.ok(!/NaN|undefined|Infinity/.test(snap.svgs[key]), `${key} SVG has invalid numbers`);
-}
-assert.ok(!/<mask|clip-path|clipPath/.test(snap.dom.spill + snap.dom.padded), 'DOM must not use masks or clipping');
-assert.ok(snap.timings.total < 15000, `generation too slow: ${Math.round(snap.timings.total)}ms`);
-
-const dom = await page.evaluate(() => {
-  const rect = (sel) => {
-    const r = document.querySelector(sel).getBoundingClientRect();
-    return { x: r.x, y: r.y, w: r.width, h: r.height, top: r.top, right: r.right, bottom: r.bottom };
-  };
-  const info = (sel) => {
-    const root = document.querySelector(sel);
-    const svg = root.querySelector('svg');
-    return {
-      viewBox: svg?.getAttribute('viewBox'),
-      role: svg?.getAttribute('role'),
-      title: svg?.querySelector('title')?.textContent ?? '',
-      leaves: svg?.querySelectorAll('.leaf').length ?? 0,
-      flowers: svg?.querySelectorAll('.layer--flowers .flower').length ?? 0,
-      vines: svg?.querySelectorAll('.vine-edge').length ?? 0,
-      nodes: svg?.querySelectorAll('*').length ?? 0,
-    };
-  };
+/* ---------- 1. Minimal page: exactly the requested text ---------- */
+const text = await page.evaluate(() => {
+  const norm = (s) => s.replace(/\s+/g, ' ').trim();
+  const lines = document.body.innerText
+    .split(/\n+/)
+    .map(norm)
+    .filter(Boolean);
+  const bio = document.querySelector('main > p:last-child');
+  const attr = document.querySelector('.attribution');
   return {
-    a: info('#artA'),
-    b: info('#artB'),
-    artA: rect('#artA'),
-    artB: rect('#artB'),
-    optA: rect('.option:nth-child(1)'),
-    optB: rect('.option:nth-child(2)'),
-    compare: rect('.compare'),
-    controls: rect('.controls'),
-    intro: rect('.intro'),
-    notes: rect('.notes'),
-    scrollW: document.documentElement.scrollWidth,
-    innerW: window.innerWidth,
-    fraunces: document.fonts.check('900 40px "Fraunces Black"'),
-    downloadButtons: [...document.querySelectorAll('.caption__dl')].map((b) => ({ label: b.getAttribute('aria-label'), disabled: b.disabled })),
+    lines,
+    title: document.title,
+    h1: document.querySelector('h1')?.textContent ?? '',
+    bioText: bio?.textContent ?? '',
+    bioClass: bio?.className ?? '',
+    bioFontSize: parseFloat(getComputedStyle(bio).fontSize),
+    bioFontWeight: getComputedStyle(bio).fontWeight,
+    attrFontSize: parseFloat(getComputedStyle(attr).fontSize),
+    attrLink: attr?.querySelector('a')?.getAttribute('href') ?? '',
+    buttonsWithText: [...document.querySelectorAll('button')].filter((b) => b.innerText.trim().length > 0).length,
+    inputsWithVisibleLabel: [...document.querySelectorAll('label')].length,
+    url: location.href,
+    meta: document.querySelector('meta[name="description"]')?.getAttribute('content') ?? '',
   };
 });
-assert.equal(dom.a.viewBox, '0 0 1200 860');
-assert.equal(dom.b.viewBox, '0 0 1200 860');
-assert.equal(dom.a.role, 'img');
-assert.equal(dom.b.role, 'img');
-assert.match(dom.a.title, /Option A/);
-assert.match(dom.b.title, /Option B/);
-assert.equal(dom.a.leaves, snap.counts.spill.leaves);
-assert.equal(dom.a.flowers, snap.counts.spill.flowers);
-assert.equal(dom.a.vines, snap.counts.spill.vines);
-assert.equal(dom.b.leaves, snap.counts.padded.leaves);
-assert.equal(dom.b.flowers, snap.counts.padded.flowers);
-assert.equal(dom.b.vines, snap.counts.padded.vines);
-assert.ok(dom.artA.w > 580 && dom.artA.w < 700, `desktop spill art width ${dom.artA.w}`);
-assert.ok(Math.abs(dom.artB.w - dom.artA.w) < 2, 'both desktop plates share a width');
-assert.ok(Math.abs(dom.artA.top - dom.artB.top) < 2, 'options sit side by side on desktop');
-assert.ok(Math.abs(dom.artA.w / dom.artA.h - 1200 / 860) < 0.01);
-assert.ok(dom.optA.right < dom.optB.x, 'desktop columns do not overlap');
-assert.ok(dom.controls.top < dom.compare.top && dom.compare.top < dom.notes.top, 'desktop reading order: intro/controls, compare, notes');
-assert.ok(dom.scrollW <= dom.innerW, 'no horizontal overflow on desktop');
-assert.equal(dom.fraunces, true);
-assert.deepEqual(dom.downloadButtons, [
-  { label: 'Download Option A as SVG', disabled: false },
-  { label: 'Download Option B as SVG', disabled: false },
-]);
-console.log(
-  `✓ Desktop 1440px: A ${snap.counts.spill.flowers} flowers / ${snap.counts.spill.leaves} leaves · B ${snap.counts.padded.flowers} / ${snap.counts.padded.leaves} · ${Math.round(snap.timings.total)}ms`,
-);
+assert.equal(text.title, 'Alex Sadler');
+assert.equal(text.h1, 'Alex Sadler');
+assert.equal(text.bioText, "I'm a software engineer in Cambridge, UK");
+assert.equal(text.bioClass, '');
+assert.equal(text.bioFontSize, 16);
+assert.equal(text.bioFontWeight, '400');
+assert.ok(text.attrFontSize <= 13 && text.attrFontSize < text.bioFontSize, 'attribution should be small');
+assert.match(text.attrLink, /media\.mit\.edu\/projects\/non-overlapping-floral-patterns/);
+assert.equal(text.buttonsWithText, 0, 'buttons must be icon-only');
+assert.equal(text.inputsWithVisibleLabel, 0, 'timeline must be aria-labelled only');
+assert.equal(text.lines[0], 'Alex Sadler');
+assert.ok(text.lines[1].startsWith('Floral lettering grown from Lingdong Huang’s non-overlapping floral pattern algorithm (MIT Media Lab).'));
+assert.equal(text.lines[2], "I'm a software engineer in Cambridge, UK");
+assert.equal(text.lines.length, 3, `unexpected visible text: ${JSON.stringify(text.lines)}`);
+assert.equal(text.url, base, 'landing URL should stay clean');
+console.log(`✓ Text is exactly the heading, small attribution (${text.attrFontSize}px), and the plain bio (${text.bioFontSize}px): ${JSON.stringify(text.lines)}`);
 
-if (process.env.SAVE_SHOTS) {
-  fs.mkdirSync(path.join(ROOT, 'test-output'), { recursive: true });
-  await page.screenshot({ path: path.join(ROOT, 'test-output/desktop.png'), fullPage: true });
+/* ---------- 2. Scene, layout, autoplay ---------- */
+const info = await page.evaluate(() => {
+  const rect = (sel) => {
+    const r = document.querySelector(sel).getBoundingClientRect();
+    return { x: r.x, y: r.y, w: r.width, h: r.height, top: r.top, bottom: r.bottom, right: r.right };
+  };
+  const f = window.__floral;
+  const svg = document.querySelector('#art svg');
+  return {
+    counts: { ...f.ornament.counts },
+    planCounts: { ...f.plan.counts },
+    duration: f.plan.duration,
+    stages: f.plan.stages.map((s) => ({ key: s.key, start: s.start, end: s.end })),
+    flowersWithPetals: f.ornament.flowers.every((fl) => fl.petals.length > 0 && fl.petals.every((p) => p.base && p.tip)),
+    viewBox: svg.getAttribute('viewBox'),
+    svgHasMask: /<mask|clip-path|clipPath/.test(svg.outerHTML),
+    leaksMask: /<mask|clip-path/.test(f.svg),
+    leaves: svg.querySelectorAll('.leaf').length,
+    flowers: svg.querySelectorAll('.layer--flowers .flower').length,
+    vines: svg.querySelectorAll('.vine-edge').length,
+    art: rect('#art'),
+    h1: rect('h1'),
+    attr: rect('.attribution'),
+    player: rect('.player'),
+    bio: rect('main > p:last-child'),
+    scrollW: document.documentElement.scrollWidth,
+    innerW: window.innerWidth,
+    bodyH: document.body.scrollHeight,
+    headingSize: parseFloat(getComputedStyle(document.querySelector('h1')).fontSize),
+    playerButtons: [...document.querySelectorAll('.player button')].map((b) => ({
+      id: b.id,
+      label: b.getAttribute('aria-label'),
+      title: b.title,
+      disabled: b.disabled,
+    })),
+    timeline: {
+      min: document.getElementById('timeline').min,
+      max: document.getElementById('timeline').max,
+      label: document.getElementById('timeline').getAttribute('aria-label'),
+      value: document.getElementById('timeline').value,
+    },
+    ariaLabel: document.getElementById('art').getAttribute('aria-label'),
+  };
+});
+assert.equal(info.counts.flowers, info.planCounts.flowers);
+assert.equal(info.counts.leaves, info.planCounts.leaves);
+assert.equal(info.counts.buds, info.planCounts.buds);
+assert.equal(info.counts.vines, info.planCounts.vines);
+assert.equal(info.leaves, info.counts.leaves);
+assert.equal(info.flowers, info.counts.flowers);
+assert.equal(info.vines, info.counts.vines);
+assert.ok(info.counts.flowers >= 100 && info.counts.leaves >= 600, 'scene should be the rich padded option');
+assert.equal(info.duration, 16);
+assert.equal(info.stages.length, 4);
+assert.equal(info.flowersWithPetals, true);
+assert.equal(info.viewBox, '0 0 1200 860');
+assert.equal(info.svgHasMask, false);
+assert.equal(info.leaksMask, false);
+assert.ok(info.art.w > 1020 && info.art.w < 1060, `desktop art width ${info.art.w}`);
+assert.ok(Math.abs(info.art.w / info.art.h - 1200 / 860) < 0.01);
+assert.ok(info.h1.top < info.attr.top && info.attr.top < info.art.top && info.art.top < info.player.top && info.player.top < info.bio.top, 'heading → attribution → artwork → player → bio');
+assert.ok(info.scrollW <= info.innerW, 'no horizontal overflow on desktop');
+assert.ok(info.headingSize >= 28, `heading should be a real heading, got ${info.headingSize}px`);
+assert.equal(info.playerButtons.length, 3);
+const btnInfo = Object.fromEntries(info.playerButtons.map((b) => [b.id, b]));
+assert.equal(btnInfo.replayBtn.label, 'Replay from seedlings');
+assert.equal(btnInfo.replayBtn.title, 'Replay');
+assert.equal(btnInfo.downloadBtn.label, 'Download final artwork as SVG');
+assert.equal(btnInfo.downloadBtn.title, 'Download final SVG');
+assert.equal(info.playerButtons.every((b) => b.disabled === false), true);
+assert.ok(['Play animation', 'Pause animation', 'Replay animation'].includes(btnInfo.playBtn.label));
+assert.equal(info.timeline.max, '16');
+assert.equal(info.timeline.min, '0');
+assert.equal(info.timeline.label, 'Animation timeline');
+assert.match(info.ariaLabel, /Animated floral lettering spelling Alex Sadler/);
+console.log(`✓ Scene: ${info.counts.flowers} flowers, ${info.counts.leaves} leaves, ${info.counts.buds} buds, ${info.counts.vines} vines · ${info.planCounts.roots} seedling roots · ${info.duration}s timeline · no mask/clip`);
+
+// Autoplay is running shortly after load.
+await page.waitForTimeout(1300);
+let st = await state();
+assert.equal(st.playing, true, 'animation should autoplay');
+assert.ok(st.time > 0.3 && st.time < 4, `autoplay time ${st.time}`);
+assert.equal(await page.getAttribute('#playBtn', 'data-state'), 'playing');
+assert.equal(await page.getAttribute('#playBtn', 'aria-label'), 'Pause animation');
+const t1 = Number(await page.inputValue('#timeline'));
+assert.ok(t1 > 0.3, 'timeline should follow playback');
+const s1 = await animCounts();
+assert.ok(s1.sproutsVisible > 0, 'sprouts should be visible during early autoplay');
+console.log(`✓ Autoplay running: ${st.time.toFixed(2)}s in, ${s1.sproutsVisible} sprouts visible, timeline ${t1.toFixed(2)}`);
+
+// Play/pause button pauses cleanly.
+await page.click('#playBtn');
+st = await state();
+assert.equal(st.playing, false);
+assert.equal(await page.getAttribute('#playBtn', 'data-state'), 'paused');
+assert.equal(await page.getAttribute('#playBtn', 'aria-label'), 'Play animation');
+const pausedAt = st.time;
+await page.waitForTimeout(350);
+st = await state();
+assert.ok(Math.abs(st.time - pausedAt) < 1e-6, 'clock must stop while paused');
+console.log('✓ Play/pause button stops and resumes the clock');
+
+/* ---------- 3. Timeline stages (direct seeks) ---------- */
+const at = async (t) => {
+  await page.evaluate((tt) => window.__floralAnimator.seek(tt), t);
+  await page.waitForTimeout(90);
+  return animCounts();
+};
+
+const c0 = await at(0.05);
+assert.equal(c0.sproutsVisible, 0, 'nothing visible at the very start');
+assert.equal(c0.leavesVisible, 0);
+assert.equal(c0.vinesGrowing + c0.vinesSolid, 0);
+assert.equal(c0.flowersVisible, 0);
+assert.equal(c0.centersVisible, 0);
+
+const cSprout = await at(0.95);
+assert.ok(cSprout.sproutsVisible >= 5, `expected seedlings at 0.95s, got ${cSprout.sproutsVisible}`);
+assert.equal(cSprout.sprouts, info.planCounts.roots, 'one sprout is injected per root');
+assert.ok(cSprout.vinesGrowing >= 3, 'first vines emerge from the seedlings');
+assert.equal(cSprout.centersVisible, 0, 'no open flowers during sprouting');
+if (SHOTS) {
+  await page.locator('#art').screenshot({ path: path.join(SHOTS, 'stage-1-sprout.png') });
 }
 
-/* ---------- 2. Mobile layout ---------- */
+const cGrow = await at(4.2);
+assert.ok(cGrow.vinesGrowing + cGrow.vinesSolid > 80, `vines should be growing at 4.2s: ${cGrow.vinesGrowing + cGrow.vinesSolid}`);
+assert.ok(cGrow.leavesVisible > 30, `leaves should be unfurling at 4.2s: ${cGrow.leavesVisible}`);
+assert.equal(cGrow.centersVisible, 0, 'flowers should still be closed buds at 4.2s');
+if (SHOTS) {
+  await page.locator('#art').screenshot({ path: path.join(SHOTS, 'stage-2-grow.png') });
+}
+
+const cBud = await at(8.2);
+assert.equal(cBud.vinesSolid, info.counts.vines, 'all vines should be fully grown before bloom');
+assert.equal(cBud.vinesGrowing, 0);
+assert.equal(cBud.leavesVisible, info.counts.leaves, 'all leaves should be out before bloom');
+assert.equal(cBud.leafTransforms, 0, 'leaf unfurl transforms should be cleared');
+assert.equal(cBud.flowersVisible, info.counts.flowers, 'every flower should exist as a swollen bud');
+assert.equal(cBud.centersVisible, 0, 'no flower centres open before the bloom stage');
+assert.equal(cBud.budsVisible, info.counts.buds, 'every little/closed bud should be present');
+if (SHOTS) {
+  await page.locator('#art').screenshot({ path: path.join(SHOTS, 'stage-3-bud.png') });
+}
+
+const cBloom = await at(11.2);
+assert.ok(cBloom.centersVisible > 5 && cBloom.centersVisible < info.counts.flowers, `staggered bloom expected at 11.2s, got ${cBloom.centersVisible}/${info.counts.flowers} open`);
+assert.ok(cBloom.flowerTransforms > 0, 'petals should be mid-unfurl at 11.2s');
+if (SHOTS) {
+  await page.locator('#art').screenshot({ path: path.join(SHOTS, 'stage-4-bloom.png') });
+}
+
+const cEnd = await at(16);
+assert.equal(cEnd.vinesSolid, info.counts.vines);
+assert.equal(cEnd.leavesVisible, info.counts.leaves);
+assert.equal(cEnd.veinsOpaque, await page.evaluate(() => document.querySelectorAll('.layer--veins .leaf-veins').length));
+assert.equal(cEnd.flowersVisible, info.counts.flowers);
+assert.equal(cEnd.centersVisible, info.counts.flowers);
+assert.equal(cEnd.budsVisible, info.counts.buds);
+assert.equal(cEnd.flowerTransforms, 0, 'all petal/centre transforms should be cleared at the end');
+assert.equal(cEnd.leafTransforms, 0);
+assert.equal(cEnd.sproutsVisible, 0, 'seedling sprouts should be gone at the end');
+assert.equal(await page.inputValue('#timeline'), '16');
+assert.equal(await page.getAttribute('#playBtn', 'data-state'), 'ended');
+assert.equal(await page.getAttribute('#playBtn', 'aria-label'), 'Replay animation');
+if (SHOTS) {
+  await page.locator('#art').screenshot({ path: path.join(SHOTS, 'stage-5-final.png') });
+}
+console.log(`✓ Stages: 0.95s sprouts (${cSprout.sproutsVisible}) · 4.2s growth (${cGrow.leavesVisible} leaves, ${cGrow.vinesGrowing + cGrow.vinesSolid} vines) · 8.2s buds (${cBud.flowersVisible} folded, 0 open) · 11.2s bloom (${cBloom.centersVisible}/${info.counts.flowers} open) · 16s full bloom`);
+
+/* ---------- 4. Scrub via the real timeline control ---------- */
+const scrub = await page.evaluate(() => {
+  const el = document.getElementById('timeline');
+  el.value = '7.5';
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  return { value: el.value, state: window.__floralAnimator.getState() };
+});
+assert.ok(Math.abs(scrub.state.time - 7.5) < 0.02);
+assert.equal(scrub.state.playing, false);
+assert.equal(await page.getAttribute('#playBtn', 'data-state'), 'paused');
+assert.equal((await animCounts()).centersVisible, 0, 'scrubbing backwards re-folds buds');
+console.log('✓ Timeline slider scrubs (7.5s, paused, buds folded again)');
+
+/* ---------- 5. Replay, play to end, play from end ---------- */
+await page.click('#replayBtn');
+st = await state();
+assert.equal(st.playing, true);
+assert.ok(st.time < 0.2, 'replay restarts from seedlings');
+await page.waitForTimeout(350);
+st = await state();
+assert.ok(st.playing && st.time > 0.15, 'replay keeps playing');
+await page.click('#playBtn'); // pause
+assert.equal((await state()).playing, false);
+
+await page.evaluate(() => window.__floralAnimator.seek(15.82));
+await page.waitForTimeout(60);
+await page.click('#playBtn'); // plays the last 0.18s
+await page.waitForFunction(() => {
+  const s = window.__floralAnimator.getState();
+  return s.finished && !s.playing;
+}, null, { timeout: 4000 });
+assert.equal(await page.getAttribute('#playBtn', 'data-state'), 'ended');
+assert.equal(await page.getAttribute('#playBtn', 'aria-label'), 'Replay animation');
+
+await page.click('#playBtn'); // play at the end restarts from 0
+await page.waitForFunction(() => {
+  const s = window.__floralAnimator.getState();
+  return s.playing && s.time > 0.12;
+}, null, { timeout: 3000 });
+await page.click('#playBtn'); // pause again for layout checks
+assert.equal((await state()).playing, false);
+console.log('✓ Replay, end-of-timeline completion and replay-from-ended all work');
+
+/* ---------- 6. Download the final still SVG ---------- */
+await page.evaluate(() => window.__floralAnimator.seek(16));
+await page.waitForTimeout(80);
+if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'desktop-final.png'), fullPage: true });
+const [download] = await Promise.all([page.waitForEvent('download'), page.click('#downloadBtn')]);
+const suggested = download.suggestedFilename();
+const savedText = fs.readFileSync(await download.path(), 'utf8');
+assert.equal(suggested, 'alex-sadler-floral.svg');
+assert.ok(savedText.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
+assert.ok(savedText.includes('<g class="artwork">'));
+assert.ok(!/<mask|clip-path|clipPath|<script|<image|<foreignObject|href="http|style="visibility/.test(savedText), 'download must be the clean, unclipped still SVG');
+const parsed = await page.evaluate((xml) => {
+  const doc = new DOMParser().parseFromString(xml, 'image/svg+xml');
+  const svg = doc.documentElement;
+  return {
+    error: doc.querySelector('parsererror')?.textContent ?? null,
+    root: svg.localName,
+    viewBox: svg.getAttribute('viewBox'),
+    paths: svg.querySelectorAll('path').length,
+    transforms: svg.querySelectorAll('[transform]').length,
+    sprouts: svg.querySelectorAll('.sprout').length,
+    title: svg.querySelector('title')?.textContent ?? '',
+  };
+}, savedText);
+assert.equal(parsed.error, null);
+assert.equal(parsed.root, 'svg');
+assert.equal(parsed.viewBox, '0 0 1200 860');
+assert.ok(parsed.paths > 1500);
+assert.equal(parsed.transforms, 0, 'exported still must have no animation transforms');
+assert.equal(parsed.sprouts, 0, 'exported still must not include the injected sprout layer');
+assert.match(parsed.title, /Alex Sadler/i);
+console.log(`✓ Download: “${suggested}” · ${Math.round(savedText.length / 1024)} KB · ${parsed.paths} paths · clean still SVG, no animation state`);
+
+/* ---------- 7. Responsive layout (phone + tablet) ---------- */
+await page.evaluate(() => window.__floralAnimator.seek(12.7));
+await page.waitForTimeout(80);
+if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'desktop.png'), fullPage: true });
+
 await page.setViewportSize({ width: 390, height: 844 });
 await page.waitForTimeout(180);
 const mobile = await page.evaluate(() => {
   const rect = (sel) => {
     const r = document.querySelector(sel).getBoundingClientRect();
-    return { x: r.x, y: r.y, w: r.width, h: r.height, top: r.top, right: r.right, bottom: r.bottom };
+    return { x: r.x, y: r.y, w: r.width, h: r.height, top: r.top, bottom: r.bottom, right: r.right };
   };
+  const textLines = document.body.innerText.split(/\n+/).map((s) => s.trim()).filter(Boolean);
   return {
     scrollW: document.documentElement.scrollWidth,
     innerW: window.innerWidth,
-    artA: rect('#artA'),
-    artB: rect('#artB'),
-    optA: rect('.option:nth-child(1)'),
-    optB: rect('.option:nth-child(2)'),
-    compare: rect('.compare'),
-    controls: rect('.controls'),
-    intro: rect('.intro'),
-    scrollH: document.documentElement.scrollHeight,
+    art: rect('#art'),
+    player: rect('.player'),
+    timeline: rect('#timeline'),
+    bio: rect('main > p:last-child'),
+    textLines,
   };
 });
-assert.ok(mobile.scrollW <= mobile.innerW, `mobile overflows horizontally (${mobile.scrollW} > ${mobile.innerW})`);
-assert.ok(mobile.artA.x >= 8 && mobile.artA.right <= mobile.innerW - 8, 'spill art fits phone viewport');
-assert.ok(mobile.artB.x >= 8 && mobile.artB.right <= mobile.innerW - 8, 'padded art fits phone viewport');
-assert.ok(mobile.artA.w > 330 && mobile.artA.w < 380, `mobile art width ${mobile.artA.w}`);
-assert.ok(mobile.optB.top > mobile.optA.bottom, 'options stack on mobile');
-assert.ok(mobile.compare.top < mobile.controls.top && mobile.controls.top < mobile.intro.top, 'mobile order: plates, controls, intro');
-console.log(`✓ Mobile 390px: both plates stacked at ${Math.round(mobile.artA.w)}px wide, no horizontal overflow`);
+assert.ok(mobile.scrollW <= mobile.innerW, `mobile horizontal overflow (${mobile.scrollW} > ${mobile.innerW})`);
+assert.ok(mobile.art.x >= 8 && mobile.art.right <= mobile.innerW - 8, 'art fits phone');
+assert.ok(mobile.art.w > 350 && mobile.art.w < 380, `mobile art width ${mobile.art.w}`);
+assert.ok(mobile.timeline.w > 180, `timeline should stay usable on mobile, got ${mobile.timeline.w}px`);
+assert.ok(mobile.player.bottom <= mobile.bio.top, 'player sits above the bio on mobile');
+assert.equal(mobile.textLines.length, 3);
+if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'mobile.png'), fullPage: true });
+console.log(`✓ Mobile 390px: art ${Math.round(mobile.art.w)}×${Math.round(mobile.art.h)}, timeline ${Math.round(mobile.timeline.w)}px, no horizontal overflow`);
 
-if (process.env.SAVE_SHOTS) {
-  await page.screenshot({ path: path.join(ROOT, 'test-output/mobile.png'), fullPage: true });
-}
-
-/* ---------- 3. Tablet switches to roomy single-column plates ---------- */
-await page.setViewportSize({ width: 1024, height: 900 });
-await page.waitForTimeout(180);
+await page.setViewportSize({ width: 768, height: 900 });
+await page.waitForTimeout(160);
 const tablet = await page.evaluate(() => {
-  const rect = (sel) => {
-    const r = document.querySelector(sel).getBoundingClientRect();
-    return { x: r.x, y: r.y, w: r.width, h: r.height, top: r.top, right: r.right, bottom: r.bottom };
-  };
-  return {
-    scrollW: document.documentElement.scrollWidth,
-    innerW: window.innerWidth,
-    artA: rect('#artA'),
-    artB: rect('#artB'),
-    optA: rect('.option:nth-child(1)'),
-    optB: rect('.option:nth-child(2)'),
-    compare: rect('.compare'),
-    controls: rect('.controls'),
-    intro: rect('.intro'),
-  };
+  const r = document.getElementById('art').getBoundingClientRect();
+  return { artW: r.width, scrollW: document.documentElement.scrollWidth, innerW: window.innerWidth };
 });
-assert.ok(tablet.scrollW <= tablet.innerW, 'no horizontal overflow on tablet');
-assert.ok(tablet.artA.w > 850, `tablet art should be wide, got ${Math.round(tablet.artA.w)}`);
-assert.ok(tablet.optB.top > tablet.optA.bottom, 'tablet stacks options');
-assert.ok(tablet.compare.top < tablet.controls.top && tablet.controls.top < tablet.intro.top, 'tablet order: plates, controls, intro');
-console.log(`✓ Tablet 1024px: single column, plates ${Math.round(tablet.artA.w)}px wide`);
-
-await page.setViewportSize({ width: 1440, height: 1100 });
-await page.waitForTimeout(120);
-
-/* ---------- 4. New pattern ---------- */
-const seedBefore = snap.seed;
-const svgsBefore = snap.svgs;
-await page.click('#shuffleBtn');
-await page.waitForFunction(
-  (s) => window.__floral && window.__floral.seed !== s && document.getElementById('artA').getAttribute('aria-busy') === 'false',
-  seedBefore,
-);
-await page.waitForTimeout(120);
-snap = await snapshot();
-assert.notEqual(snap.seed, seedBefore);
-assert.notEqual(snap.svgs.spill, svgsBefore.spill);
-assert.notEqual(snap.svgs.padded, svgsBefore.padded);
-assert.notEqual(snap.svgs.spill, snap.svgs.padded);
-assert.equal(snap.name, 'ALEX SADLER');
-assert.match(snap.url, new RegExp(`seed=${snap.seed}`));
-assert.equal(snap.captionNos[0], `No. ${String(snap.seed).padStart(4, '0')}`);
-assert.equal(snap.captionNos[1], snap.captionNos[0]);
-for (const key of ['spill', 'padded']) {
-  assert.deepEqual(snap.statValues[key], [snap.counts[key].flowers, snap.counts[key].leaves, snap.counts[key].buds, snap.counts[key].vines]);
-  assert.ok(!/<mask|clip-path|clipPath/.test(snap.svgs[key]));
-}
-console.log(`✓ New pattern: seed ${seedBefore} → ${snap.seed}; both options regrew, captions/stats/URL updated`);
-
-/* ---------- 5. Regrow with a different name ---------- */
-await page.fill('#nameInput', 'Maya Lin');
-await page.press('#nameInput', 'Enter');
-await page.waitForFunction(
-  () => window.__floral && window.__floral.name === 'MAYA LIN' && document.getElementById('artA').getAttribute('aria-busy') === 'false',
-);
-await page.waitForTimeout(120);
-snap = await snapshot();
-assert.equal(snap.name, 'MAYA LIN');
-assert.deepEqual(snap.captionNames, ['MAYA LIN', 'MAYA LIN']);
-assert.equal(snap.title, 'Maya Lin in bloom — Fleuron');
-assert.match(snap.url, /name=MAYA%20LIN/);
-assert.ok(snap.counts.spill.flowers > 60 && snap.counts.padded.flowers > 50);
-console.log(`✓ Name change: “Maya Lin” → A ${snap.counts.spill.flowers} blossoms, B ${snap.counts.padded.flowers} blossoms`);
-
-/* ---------- 6. Reload determinism / shareable URL ---------- */
-const beforeReload = await snapshot();
-await page.reload({ waitUntil: 'domcontentloaded' });
-await ready();
-await page.waitForTimeout(200);
-const afterReload = await snapshot();
-assert.equal(afterReload.svgs.spill, beforeReload.svgs.spill);
-assert.equal(afterReload.svgs.padded, beforeReload.svgs.padded);
-assert.equal(afterReload.dom.spill, beforeReload.dom.spill);
-assert.equal(afterReload.dom.padded, beforeReload.dom.padded);
-assert.equal(afterReload.name, beforeReload.name);
-assert.equal(afterReload.seed, beforeReload.seed);
-console.log('✓ Reload: same URL reproduces both SVGs byte-for-byte');
-
-/* ---------- 7. Unsupported glyph handling ---------- */
-await page.fill('#nameInput', 'Zoë 🪴');
-await page.press('#nameInput', 'Enter');
-await page.waitForFunction(
-  () => window.__floral && window.__floral.name === 'ZOË' && document.getElementById('artA').getAttribute('aria-busy') === 'false',
-);
-await page.waitForTimeout(100);
-snap = await snapshot();
-assert.match(snap.status, /left out/);
-assert.deepEqual(snap.captionNames, ['ZOË', 'ZOË']);
-console.log('✓ Unsupported characters are skipped with a clear status note');
-
-/* ---------- 8. SVG downloads for both options ---------- */
-await page.fill('#nameInput', 'Alex Sadler');
-await page.press('#nameInput', 'Enter');
-await page.waitForFunction(
-  () => window.__floral && window.__floral.name === 'ALEX SADLER' && document.getElementById('artA').getAttribute('aria-busy') === 'false',
-);
-await page.waitForTimeout(100);
-for (const [key, btn, label, kind] of [
-  ['spill', '#downloadA', 'A', 'spill'],
-  ['padded', '#downloadB', 'B', 'padded'],
-]) {
-  const [download] = await Promise.all([page.waitForEvent('download'), page.click(btn)]);
-  const suggested = download.suggestedFilename();
-  const savedPath = await download.path();
-  const svgText = fs.readFileSync(savedPath, 'utf8');
-  assert.match(suggested, new RegExp(`^alex-sadler-${kind}-\\d{4,}\\.svg$`));
-  assert.ok(svgText.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
-  assert.ok(svgText.includes('<svg xmlns="http://www.w3.org/2000/svg"'));
-  assert.ok(svgText.includes('<g class="artwork">'));
-  assert.ok(!/<mask|clip-path|clipPath|<script|<image|<foreignObject|href="http/i.test(svgText), `${label} SVG must be self-contained and unclipped`);
-  const parsed = await page.evaluate((text) => {
-    const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
-    return {
-      error: doc.querySelector('parsererror')?.textContent ?? null,
-      root: doc.documentElement.localName,
-      viewBox: doc.documentElement.getAttribute('viewBox'),
-      paths: doc.querySelectorAll('path').length,
-    };
-  }, svgText);
-  assert.equal(parsed.error, null);
-  assert.equal(parsed.root, 'svg');
-  assert.equal(parsed.viewBox, '0 0 1200 860');
-  assert.ok(parsed.paths > 1500, `Option ${label} should contain a rich vector scene, got ${parsed.paths} paths`);
-  console.log(`✓ Download Option ${label}: “${suggested}” · ${Math.round(svgText.length / 1024)} KB · ${parsed.paths} paths · valid unclipped XML`);
-}
-
-/* ---------- 9. Algorithm notes expand cleanly ---------- */
-const details = await page.evaluate(() => {
-  const d = document.querySelector('details.method');
-  d.open = true;
-  const r = d.getBoundingClientRect();
-  return {
-    height: r.height,
-    items: d.querySelectorAll('ol li').length,
-    scrollW: document.documentElement.scrollWidth,
-    innerW: window.innerWidth,
-  };
-});
-assert.equal(details.items, 6);
-assert.ok(details.height > 200);
-assert.ok(details.scrollW <= details.innerW, 'open method panel does not overflow');
-console.log('✓ Algorithm notes expand cleanly (6 steps)');
+assert.ok(tablet.scrollW <= tablet.innerW, 'no tablet overflow');
+assert.ok(tablet.artW > 700 && tablet.artW < 750, `tablet art width ${tablet.artW}`);
+console.log(`✓ Tablet 768px: art ${Math.round(tablet.artW)}px wide, no horizontal overflow`);
+await page.setViewportSize({ width: 1440, height: 960 });
 
 assert.deepEqual(errors, [], `browser errors: ${errors.join('; ')}`);
 assert.deepEqual(external, [], `unexpected external requests: ${external.join(', ')}`);
 console.log('✓ No console errors, failed requests or external network calls');
+
+/* ---------- 8. prefers-reduced-motion: starts on the finished still ---------- */
+const rmContext = await browser.newContext({ viewport: { width: 1200, height: 900 }, reducedMotion: 'reduce' });
+const rmPage = await rmContext.newPage();
+const rmErrors = [];
+rmPage.on('pageerror', (err) => rmErrors.push(err.message));
+await rmPage.goto(base, { waitUntil: 'domcontentloaded' });
+await rmPage.waitForFunction(
+  () => window.__floralAnimator && document.getElementById('art').getAttribute('aria-busy') === 'false' && !document.getElementById('playBtn').disabled,
+  null,
+  { timeout: 30000 },
+);
+await rmPage.waitForTimeout(250);
+const rm = await rmPage.evaluate(() => {
+  const centers = [...document.querySelectorAll('.layer--flowers .flower-center')];
+  return {
+    state: window.__floralAnimator.getState(),
+    btn: document.getElementById('playBtn').dataset.state,
+    label: document.getElementById('playBtn').getAttribute('aria-label'),
+    centersVisible: centers.filter((el) => el.style.visibility === 'visible').length,
+    centersTotal: centers.length,
+    timeline: document.getElementById('timeline').value,
+    playDisabled: document.getElementById('playBtn').disabled,
+  };
+});
+assert.equal(rm.state.playing, false, 'reduced motion must not autoplay');
+assert.equal(rm.state.finished, true);
+assert.equal(rm.state.time, 16);
+assert.equal(rm.btn, 'ended');
+assert.equal(rm.label, 'Replay animation');
+assert.equal(rm.centersVisible, rm.centersTotal);
+assert.equal(rm.timeline, '16');
+// The user can still opt into playback manually.
+await rmPage.click('#playBtn');
+await rmPage.waitForFunction(() => {
+  const s = window.__floralAnimator.getState();
+  return s.playing && s.time > 0.12;
+}, null, { timeout: 3000 });
+assert.deepEqual(rmErrors, []);
+await rmContext.close();
+console.log('✓ prefers-reduced-motion: loads on the full bloom still (16s), manual play still works');
 
 await browser.close();
 server.close();

@@ -3,6 +3,7 @@ import { buildScaffold } from './algorithm.js';
 import { buildOrnament } from './ornament.js';
 import { renderSvg } from './render.js';
 import { makeRng } from './rng.js';
+import { buildGrowthPlan } from './growth.js';
 
 export const CANVAS = { width: 1200, height: 860 };
 
@@ -46,6 +47,40 @@ export const VARIANT_CONFIG = {
 };
 
 export const VARIANT_KEYS = ['spill', 'padded'];
+
+/**
+ * Build only the padded (Option B) scene plus its growth timeline. This is
+ * what the live page uses.
+ */
+export function buildPaddedScene(font, name, seed, planOptions = {}) {
+  const t0 = performance.now();
+  const cfg = VARIANT_CONFIG.padded;
+  const model = buildGlyphModel(font, name, CANVAS);
+  const inner = buildInnerShape(model, cfg.padding);
+  const scaffold = buildScaffold(inner, makeRng(model.text, seed, 'B', 'scaffold'), {
+    ...cfg.scaffold,
+  });
+  const ornament = buildOrnament(scaffold, makeRng(model.text, seed, 'B', 'ornament'));
+  const plan = buildGrowthPlan(scaffold, ornament, model, seed, planOptions);
+  const svg = renderSvg(model, ornament, {
+    strokeScale: cfg.strokeScale,
+    title: `${model.text} — botanical lettering in bloom`,
+    description:
+      'Animated floral lettering: flowers, leaves and vines grow from seedlings and bloom inside padded letterforms.',
+  });
+  return {
+    name: model.text,
+    seed,
+    model,
+    shape: inner,
+    scaffold,
+    ornament,
+    plan,
+    svg,
+    counts: { ...ornament.counts },
+    timings: { total: performance.now() - t0 },
+  };
+}
 
 /**
  * Build both edge variants for one name + seed. The lettering model is shared;

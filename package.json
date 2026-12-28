@@ -2,7 +2,7 @@
   "name": "floral-name",
   "version": "1.0.0",
   "private": true,
-  "description": "Non-overlapping procedural floral lettering in pure SVG, with spill-out and padded edge treatments.",
+  "description": "Animated, non-overlapping floral lettering in pure SVG — a minimal personal homepage for Alex Sadler.",
   "type": "module",
   "scripts": {
     "build": "esbuild src/main.js --bundle --minify --format=iife --target=es2020 --outfile=assets/app.js",

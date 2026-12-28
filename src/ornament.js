@@ -254,6 +254,13 @@ function buildLeaf(ctx, cell) {
     }
   }
 
+  // Growth metadata: the vine that draws this pocket's edge and the fraction
+  // along that vine where the leaf sits (used by the animation timeline).
+  const edgeKey = role.a < role.b ? `${role.a}_${role.b}` : `${role.b}_${role.a}`;
+  const usage = ctx.edgeUsage?.get(edgeKey);
+  const vineId = usage ? usage.vineId : -1;
+  const t = usage ? clamp((usage.t0 + usage.t1) * 0.5, 0, 1) : 0.5;
+
   return {
     kind: 'leaf',
     cell: cell.id,
@@ -266,6 +273,8 @@ function buildLeaf(ctx, cell) {
     area,
     anchor: q0,
     tip: shape.q3,
+    vineId,
+    t,
   };
 }
 
@@ -807,6 +816,7 @@ export function buildOrnament(scaffold, rngSeed, model = null) {
     rng,
     nodes: scaffold.nodes,
     role: scaffold.role,
+    edgeUsage: scaffold.edgeUsage,
     model,
     leafBag: makeLeafBag(rng),
     flowerBag: makeFlowerBag(rng),
@@ -851,11 +861,15 @@ export function buildOrnament(scaffold, rngSeed, model = null) {
   }
 
   // 3. Buds and small flowers.
+  const budVineByCell = new Map();
+  for (const vine of scaffold.vines) {
+    if (vine.budCell >= 0) budVineByCell.set(vine.budCell, vine.id);
+  }
   for (const cell of scaffold.cells) {
     const role = scaffold.role[cell.id];
     if (role?.kind === 'bud') {
       const bud = buildBud(ctx, cell, role.corner, ctx.flowerBag());
-      if (bud) budsData.push({ ...bud, vine: -1 });
+      if (bud) budsData.push({ ...bud, vine: budVineByCell.get(cell.id) ?? -1 });
     }
   }
 
@@ -879,6 +893,8 @@ export function buildOrnament(scaffold, rngSeed, model = null) {
       endCell: v.endCell,
       budCell: v.budCell,
       branch: v.branch,
+      parentId: v.parentId,
+      parentT: v.parentT,
       flowers: v.flowers,
     }));
 

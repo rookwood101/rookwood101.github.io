@@ -390,6 +390,9 @@ function buildSpanningForest(cells, nodes, model, opts, rng) {
   const role = new Array(cells.length).fill(null);
   const visited = new Array(nodes.length).fill(0);
   const paths = [];
+  // For each path: which earlier path it branched from (-1 for a root) and the
+  // corner node where it branched. Used to time the growth animation.
+  const pathParents = [];
 
   const pointOfToken = (tok) => (tok < -1 ? cells[-tok - 2].site : nodes[tok].p);
   const markerFor = (cellId) => -2 - cellId;
@@ -442,11 +445,14 @@ function buildSpanningForest(cells, nodes, model, opts, rng) {
     }
   }
 
-  function startWalk(prv, cur) {
+  function startWalk(prv, cur, parentPath = -1, branchNode = -1) {
     const path = [];
     if (prv !== -1) path.push(prv);
     walk(path, cur);
-    if (path.length > 1) paths.push(path);
+    if (path.length > 1) {
+      paths.push(path);
+      pathParents.push({ parentPath, branchNode });
+    }
   }
 
   function startNextRoot() {
@@ -501,7 +507,7 @@ function buildSpanningForest(cells, nodes, model, opts, rng) {
       }
       if (nextNb >= 0) {
         visited[tok]++;
-        startWalk(tok, nextNb);
+        startWalk(tok, nextNb, pi, tok);
       } else {
         ii++;
       }
@@ -594,7 +600,7 @@ function buildSpanningForest(cells, nodes, model, opts, rng) {
     if (!role[cell.id]) role[cell.id] = { kind: 'petal' };
   }
 
-  return { paths, ends, role, visited, pathEdges };
+  return { paths, ends, role, visited, pathEdges, pathParents };
 }
 
 /* ------------------------------------------------------------------ */
@@ -751,13 +757,44 @@ export function buildScaffold(shape, rng, options = {}) {
   const cells = buildCells(raw, sites, weights, opts.minCellArea);
   const nodes = buildCornerGraph(cells, shape, opts.edgeMode ?? 'all');
   relaxCorners(nodes, cells, shape, opts.relaxIterations);
-  const { paths, ends, role, visited, pathEdges } = buildSpanningForest(cells, nodes, shape, opts, rng);
+  const { paths, ends, role, visited, pathEdges, pathParents } = buildSpanningForest(
+    cells,
+    nodes,
+    shape,
+    opts,
+    rng,
+  );
 
   // Spline tension candidates for vines that must remain inside a padded shape.
   const omegaCandidates = [1.0, 0.86, 0.72, 0.58, 0.44, 0.3, 0.16];
 
-  // Smooth vine polylines and remember every attachment.
+  // Polyline arclength fraction (0..1) nearest to a point.
+  const fracAt = (polyline, p) => {
+    let best = 0;
+    let bestD = Infinity;
+    for (let k = 0; k < polyline.length; k++) {
+      const dx = polyline[k][0] - p[0];
+      const dy = polyline[k][1] - p[1];
+      const d = dx * dx + dy * dy;
+      if (d < bestD) {
+        bestD = d;
+        best = k;
+      }
+    }
+    const cum = new Float64Array(polyline.length);
+    for (let k = 1; k < polyline.length; k++) {
+      cum[k] = cum[k - 1] + dist(polyline[k - 1], polyline[k]);
+    }
+    return cum[polyline.length - 1] > 1e-9 ? cum[best] / cum[polyline.length - 1] : 0;
+  };
+
+  // Smooth vine polylines and remember every attachment. `pathToVine` and
+  // `edgeUsage` let the animation and leaf assignments find, for any forest
+  // edge, the vine that draws it and where along that vine it lies.
   const vines = [];
+  const vinesById = [];
+  const pathToVine = new Array(paths.length).fill(-1);
+  const edgeUsage = new Map();
   for (let i = 0; i < paths.length; i++) {
     const tokens = paths[i];
     const rawPts = [];
@@ -833,8 +870,19 @@ export function buildScaffold(shape, rng, options = {}) {
       }
     }
     const length = polyline.reduce((sum, p, k) => (k ? sum + dist(polyline[k - 1], p) : 0), 0);
-    vines.push({
-      id: vines.length,
+    const vineId = vines.length;
+    const meta = pathParents[i] ?? { parentPath: -1, branchNode: -1 };
+    let parentId = -1;
+    let parentT = 0;
+    if (meta.parentPath >= 0) {
+      const candidate = pathToVine[meta.parentPath];
+      if (candidate >= 0 && vinesById[candidate]) {
+        parentId = candidate;
+        parentT = fracAt(vinesById[candidate].polyline, nodes[meta.branchNode].p);
+      }
+    }
+    const vine = {
+      id: vineId,
       pathIndex: i,
       points: pts,
       segments,
@@ -845,8 +893,28 @@ export function buildScaffold(shape, rng, options = {}) {
       budCell,
       budCorner,
       flowers: attachedFlowers,
-      branch: startCell === -1 && !(tokens[0] < -1),
-    });
+      parentId,
+      parentT,
+      branch: parentId >= 0,
+    };
+    vines.push(vine);
+    vinesById[vineId] = vine;
+    pathToVine[i] = vineId;
+
+    // Record where each corner-to-corner edge of this path lives along the vine.
+    for (let j = 0; j < tokens.length - 1; j++) {
+      const a = tokens[j];
+      const b = tokens[j + 1];
+      if (a < 0 || b < 0 || a === b) continue;
+      const key = a < b ? `${a}_${b}` : `${b}_${a}`;
+      if (edgeUsage.has(key)) continue;
+      edgeUsage.set(key, {
+        vineId,
+        pathIndex: i,
+        t0: fracAt(polyline, nodes[a].p),
+        t1: fracAt(polyline, nodes[b].p),
+      });
+    }
   }
 
   return {
@@ -859,6 +927,8 @@ export function buildScaffold(shape, rng, options = {}) {
     role,
     visited,
     pathEdges,
+    pathParents,
+    edgeUsage,
     vines,
     stats: {
       sites: sites.length,
