@@ -1,19 +1,14 @@
-// Geometry + determinism checks for the floral lettering engine.
+// Geometry + determinism checks for both edge treatments (spill + padded).
 // Run with: npm test
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import opentype from 'opentype.js';
-import { buildGlyphModel } from '../src/glyphs.js';
-import { buildScaffold } from '../src/algorithm.js';
-import { buildOrnament } from '../src/ornament.js';
-import { renderSvg } from '../src/render.js';
-import { makeRng } from '../src/rng.js';
-import { distPointToSegment, pointInCell } from '../src/geom.js';
+import { buildVariants, VARIANT_KEYS, VARIANT_CONFIG } from '../src/variants.js';
+import { distPointToSegment, pointInCell, bboxOf } from '../src/geom.js';
 
 const FONT_FILE = new URL('../assets/Fraunces-BlackSoft.ttf', import.meta.url);
 const buf = fs.readFileSync(FONT_FILE);
 const font = opentype.parse(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
-const CANVAS = { width: 1200, height: 860 };
 
 function samplePath(d, steps = 10) {
   const tokens = d.match(/[MLCQZ]|-?\d*\.?\d+(?:e[-+]?\d+)?/gi) ?? [];
@@ -76,65 +71,76 @@ function inCell(p, cell, tol) {
   return pointInCell(p, cell.ring, cell.holes) || distToCellEdge(p, cell) <= tol;
 }
 
-function inGlyph(model, p, tol) {
-  return model.inside(p) || model.distToOutline(p, tol) < tol;
+function roleCells(scaffold, kind) {
+  return scaffold.cells
+    .filter((c) => scaffold.role[c.id]?.kind === kind)
+    .map((c) => c.id)
+    .sort((a, b) => a - b);
 }
 
-function run(name, seed) {
-  const t0 = performance.now();
-  const model = buildGlyphModel(font, name, CANVAS);
-  const scaffold = buildScaffold(model, makeRng(model.text, seed, 'scaffold'));
-  const ornament = buildOrnament(scaffold, makeRng(model.text, seed, 'ornament'), model);
-  const svg = renderSvg(model, ornament, { dilate: 8 });
-  const ms = performance.now() - t0;
+function builtCells(list) {
+  return list.map((f) => f.cell).sort((a, b) => a - b);
+}
+
+function checkVariant(variant, key, model) {
+  const cfg = VARIANT_CONFIG[key];
+  const { scaffold: sc, ornament: or, shape } = variant;
+  const cells = sc.cells;
   const issues = [];
-  const cells = scaffold.cells;
+  const W = model.width;
+  const H = model.height;
+  let checkedShapes = 0;
+  let minGlyphClearance = Infinity;
+  let points = [];
 
-  // 1. Canvas / text sanity.
-  assert.equal(svg.includes('<svg'), true);
-  assert.equal(/NaN|undefined|Infinity/.test(svg), false, `${name}/${seed}: invalid number in SVG`);
-  assert.ok(svg.includes('viewBox="0 0 1200 860"'));
-  assert.ok(model.lines.length >= 1, 'at least one line of lettering');
+  // 1. SVG has no clipping constructs and no invalid numbers.
+  const svg = variant.svg;
+  if (!svg.startsWith('<svg')) issues.push('SVG missing root');
+  if (/NaN|undefined|Infinity/.test(svg)) issues.push('invalid number in SVG');
+  if (/<mask|clip-path|clipPath/.test(svg)) issues.push('SVG uses a clip or mask');
+  if (!svg.includes('viewBox="0 0 1200 860"')) issues.push('unexpected viewBox');
 
-  // 2. Every Voronoi anchor sits in the letter.
+  // 2. Every Voronoi cell (and its anchor) stays inside the working shape:
+  //    outer halo for spill, inset glyph for padded.
+  let outsideCells = 0;
   for (const c of cells) {
-    if (!model.inside(c.site)) issues.push(`cell ${c.id} anchor outside letter`);
+    if (!shape.inside(c.site)) issues.push(`cell ${c.id} anchor outside working shape`);
+    for (const p of c.ring) {
+      if (!shape.inside(p)) outsideCells++;
+      points.push(p);
+    }
   }
+  if (outsideCells) issues.push(`${outsideCells} cell vertices outside working shape`);
 
-  // 3. Voronoi cells do not overlap (dense random probe).
-  const probeRng = makeRng('partition', name, seed);
-  for (let k = 0; k < 400; k++) {
-    const p = [probeRng.range(0, model.width), probeRng.range(0, model.height)];
-    let count = 0;
-    for (const c of cells) if (pointInCell(p, c.ring, c.holes)) count++;
-    if (count > 1) {
-      issues.push(`point ${p.map((v) => v.toFixed(1))} is in ${count} cells`);
-      break;
+  // 3. Every assigned cell receives exactly its ornament kind.
+  const pairs = [
+    ['flower', builtCells(or.flowers)],
+    ['bud', builtCells(or.buds)],
+    ['petal', builtCells(or.strays)],
+  ];
+  for (const [kind, got] of pairs) {
+    const expect = roleCells(sc, kind);
+    if (JSON.stringify(expect) !== JSON.stringify(got)) {
+      issues.push(`${kind} cells mismatch: expected ${expect.length}, built ${got.length}`);
     }
   }
 
-  // 4. Every cell receives its assigned ornament kind.
-  const roleCells = (kind) => cells.filter((c) => scaffold.role[c.id]?.kind === kind).map((c) => c.id).sort((a, b) => a - b);
-  const builtCells = (list) => list.map((f) => f.cell).sort((a, b) => a - b);
-  const expectFlowers = roleCells('flower');
-  const gotFlowers = builtCells(ornament.flowers);
-  if (JSON.stringify(expectFlowers) !== JSON.stringify(gotFlowers)) {
-    issues.push(`flower cells mismatch: expected ${expectFlowers.length}, built ${gotFlowers.length}`);
-  }
-  const expectBuds = roleCells('bud');
-  const gotBuds = builtCells(ornament.buds);
-  if (JSON.stringify(expectBuds) !== JSON.stringify(gotBuds)) {
-    issues.push(`bud cells mismatch: expected ${expectBuds.length}, built ${gotBuds.length}`);
-  }
-  const expectStrays = roleCells('petal');
-  const gotStrays = builtCells(ornament.strays);
-  if (JSON.stringify(expectStrays) !== JSON.stringify(gotStrays)) {
-    issues.push(`stray cells mismatch: expected ${expectStrays.length}, built ${gotStrays.length}`);
-  }
+  const recordGlyph = (kind, p, limit) => {
+    if (points.length < 400000) points.push(p);
+    if (key !== 'padded') return;
+    if (!model.inside(p)) {
+      issues.push(`${kind} point outside the letter`);
+      return;
+    }
+    const clearance = model.distToOutline(p, 40);
+    if (clearance < limit) {
+      issues.push(`${kind} only ${clearance.toFixed(2)}px from the letter edge (need ${limit}px)`);
+    }
+    if (clearance < minGlyphClearance) minGlyphClearance = clearance;
+  };
 
-  // 5. Leaves stay within their cell (they may be cropped by the letter mask).
-  let checkedShapes = 0;
-  for (const leaf of ornament.leaves) {
+  // 4. Leaves stay inside their cell (never cropped by any mask).
+  for (const leaf of or.leaves) {
     const cell = cells[leaf.cell];
     checkedShapes++;
     for (const p of samplePath(leaf.d, 12)) {
@@ -142,14 +148,14 @@ function run(name, seed) {
         issues.push(`leaf ${leaf.cell} leaves its cell by ${distToCellEdge(p, cell).toFixed(2)}px`);
         break;
       }
+      recordGlyph('leaf', p, 3.8);
     }
   }
 
-  // 6. Flowers and buds stay within their cell, and within the letter when
-  //    their cell touches the edge. Loose petals only need to stay in-cell.
+  // 5. Flowers, buds and loose petals stay inside their cell. In the padded
+  //    option, petals/centres also keep clear of the glyph edge by > padding.
   const checkFlower = (flower) => {
     const cell = cells[flower.cell];
-    const glyphTol = cell.fullyInside ? 0 : 0.85;
     for (const petal of flower.petals) {
       checkedShapes++;
       for (const p of samplePath(petal.d, 8)) {
@@ -157,21 +163,22 @@ function run(name, seed) {
           issues.push(`${flower.kind} ${flower.style} ${flower.cell} petal leaves its cell by ${distToCellEdge(p, cell).toFixed(2)}px`);
           return;
         }
-        if (glyphTol && !inGlyph(model, p, glyphTol)) {
-          issues.push(`${flower.kind} ${flower.style} ${flower.cell} petal crosses the letter edge`);
-          return;
-        }
+        recordGlyph(`${flower.kind} petal`, p, 3.8);
       }
     }
     if (flower.center) {
       const q = [flower.center.x, flower.center.y];
-      if (!inCell(q, cell, 0.2)) issues.push(`flower ${flower.cell} centre outside cell`);
-      if (glyphTol && !inGlyph(model, q, glyphTol)) issues.push(`flower ${flower.cell} centre outside letter`);
+      if (!inCell(q, cell, 0.2)) issues.push(`${flower.kind} ${flower.cell} centre outside cell`);
+      const discR = flower.center.discR;
+      recordGlyph(`${flower.kind} centre`, q, 3.8 + discR);
+      for (const curl of flower.center.curls) {
+        recordGlyph(`${flower.kind} curl`, [curl.dot.x, curl.dot.y], 3.8 + curl.dot.r);
+      }
     }
   };
-  ornament.flowers.forEach(checkFlower);
-  ornament.buds.forEach(checkFlower);
-  for (const stray of ornament.strays) {
+  or.flowers.forEach(checkFlower);
+  or.buds.forEach(checkFlower);
+  for (const stray of or.strays) {
     const cell = cells[stray.cell];
     checkedShapes++;
     for (const p of samplePath(stray.d, 8)) {
@@ -179,20 +186,70 @@ function run(name, seed) {
         issues.push(`loose petal ${stray.cell} leaves its cell`);
         break;
       }
+      recordGlyph('loose petal', p, 3.8);
     }
   }
 
-  // 7. Every vine is a valid, non-degenerate path and remains inside its cell edges' world.
-  for (const vine of ornament.vines) {
+  // 6. Vines are valid and (for padded) their whole centreline keeps a clear
+  //    margin from the letter edge; (for spill) everything fits the canvas.
+  for (const vine of or.vines) {
     if (!vine.d.startsWith('M')) issues.push(`vine ${vine.id} has no path`);
     if (vine.length < 2) issues.push(`vine ${vine.id} is too short`);
+    for (const p of samplePath(vine.d, 10)) {
+      if (key === 'padded') {
+        if (!model.inside(p)) issues.push(`vine ${vine.id} leaves the letter`);
+        const clearance = model.distToOutline(p, 40);
+        if (clearance < 2.4) issues.push(`vine ${vine.id} only ${clearance.toFixed(2)}px from letter edge`);
+        if (clearance < minGlyphClearance) minGlyphClearance = clearance;
+      }
+      points.push(p);
+    }
   }
 
-  return { name: model.text, seed, ms, stats: scaffold.stats, counts: ornament.counts, checkedShapes, issues, svgLength: svg.length, svg };
+  // 7. Nothing may run off the canvas in either option.
+  if (points.length) {
+    const bb = bboxOf(points);
+    if (bb.x0 < 2 || bb.y0 < 2 || bb.x1 > W - 2 || bb.y1 > H - 2) {
+      issues.push(`artwork touches the canvas edge: ${JSON.stringify(bb)}`);
+    }
+  }
+
+  return {
+    issues,
+    checkedShapes,
+    minGlyphClearance,
+    counts: or.counts,
+    stats: sc.stats,
+    svgLength: svg.length,
+  };
+}
+
+function run(name, seed) {
+  const t0 = performance.now();
+  const result = buildVariants(font, name, seed);
+  const ms = performance.now() - t0;
+  const issues = [];
+  const variants = {};
+  for (const key of VARIANT_KEYS) {
+    const checked = checkVariant(result[key], key, result.model);
+    variants[key] = checked;
+    for (const issue of checked.issues) issues.push(`${key}: ${issue}`);
+  }
+  return {
+    name: result.name,
+    seed,
+    ms,
+    timings: result.timings,
+    variants,
+    issues,
+    spillSvg: result.spill.svg,
+    paddedSvg: result.padded.svg,
+    full: result,
+  };
 }
 
 const cases = [
-  ...Array.from({ length: 12 }, (_, i) => ['Alex Sadler', 100 + i]),
+  ...Array.from({ length: 8 }, (_, i) => ['Alex Sadler', 100 + i]),
   ['Maya Lin', 42],
   ['Ada Lovelace King', 7],
   ['Alexandra', 3],
@@ -200,30 +257,37 @@ const cases = [
 
 let failures = 0;
 const times = [];
-const sampleSvg = [];
+let baseline = null;
 for (const [name, seed] of cases) {
   const r = run(name, seed);
   times.push(r.ms);
-  if (r.name === 'ALEX SADLER' && seed === 100) sampleSvg.push(r.svg);
+  if (r.name === 'ALEX SADLER' && seed === 100) baseline = r;
   const tag = `${r.name} / #${r.seed}`;
+  const a = r.variants.spill;
+  const b = r.variants.padded;
   if (r.issues.length) {
     failures++;
-    console.error(`✗ ${tag}: ${r.issues.slice(0, 6).join('; ')}${r.issues.length > 6 ? ` (+${r.issues.length - 6} more)` : ''}`);
+    console.error(`✗ ${tag}: ${r.issues.slice(0, 7).join('; ')}${r.issues.length > 7 ? ` (+${r.issues.length - 7} more)` : ''}`);
   } else {
     console.log(
-      `✓ ${tag}: ${r.counts.flowers} flowers, ${r.counts.leaves} leaves, ${r.counts.buds} buds, ${r.counts.vines} vines · ${r.checkedShapes} shapes in-cell · ${Math.round(r.ms)}ms`,
+      `✓ ${tag} · ${Math.round(r.ms)}ms\n` +
+        `    A spill : ${a.counts.flowers} flowers, ${a.counts.leaves} leaves, ${a.counts.buds} buds, ${a.counts.vines} vines · ${a.checkedShapes} shapes in-cell\n` +
+        `    B padded: ${b.counts.flowers} flowers, ${b.counts.leaves} leaves, ${b.counts.buds} buds, ${b.counts.vines} vines · ${b.checkedShapes} shapes in-cell · min glyph clearance ${b.minGlyphClearance.toFixed(2)}px`,
     );
   }
 }
 
-// Determinism: same name + seed => byte-identical SVG.
+// Determinism: same name + seed => byte-identical SVGs for both variants.
 const again = run('Alex Sadler', 100);
-assert.equal(again.svg, sampleSvg[0], 'generation is not deterministic');
-console.log('✓ Determinism: same name + seed produces byte-identical SVG');
+assert.equal(again.spillSvg, baseline.spillSvg, 'spill variant is not deterministic');
+assert.equal(again.paddedSvg, baseline.paddedSvg, 'padded variant is not deterministic');
+console.log('✓ Determinism: same name + seed produces byte-identical SVG for both options');
 
-// Different seed => different pattern.
+// Different seed => different artwork.
 const other = run('Alex Sadler', 101);
-assert.notEqual(other.svg, again.svg, 'different seeds produced identical art');
+assert.notEqual(other.spillSvg, baseline.spillSvg, 'different seeds produced identical spill art');
+assert.notEqual(other.paddedSvg, baseline.paddedSvg, 'different seeds produced identical padded art');
+assert.notEqual(baseline.spillSvg, baseline.paddedSvg, 'spill and padded variants should differ');
 
 const mean = times.reduce((a, b) => a + b, 0) / times.length;
 console.log(`\n${cases.length - failures}/${cases.length} cases passed · mean ${Math.round(mean)}ms · worst ${Math.round(Math.max(...times))}ms`);

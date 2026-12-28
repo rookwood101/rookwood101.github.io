@@ -35,6 +35,8 @@ export function renderSvg(model, scene, options = {}) {
   const H = model.height;
   const title = options.title ?? `${model.tokens.map((t) => t[0] + t.slice(1).toLowerCase()).join(' ')} — botanical lettering`;
   const desc = options.description ?? 'A name drawn with non-overlapping procedural flowers, leaves and vines.';
+  const s = options.strokeScale ?? 0.56;
+  const sw = (v) => (v * s).toFixed(2);
 
   const leafPaths = scene.leaves
     .map(
@@ -54,7 +56,6 @@ export function renderSvg(model, scene, options = {}) {
 
   const vineEdges = scene.vines.map((v) => `<path class="vine-edge" d="${v.d}"/>`).join('');
   const vineCores = scene.vines.map((v) => `<path class="vine-core" d="${v.d}"/>`).join('');
-  const vineHighlights = scene.vines.map((v) => `<path class="vine-highlight" d="${v.d}"/>`).join('');
 
   const flowerMarkup = scene.flowers.map((fl, i) => renderFlower(fl, i)).join('');
   const budMarkup = scene.buds.map((fl, i) => renderFlower(fl, i)).join('');
@@ -70,19 +71,18 @@ export function renderSvg(model, scene, options = {}) {
 <desc id="art-desc">${xml(desc)}</desc>
 <style>
   .paper{fill:url(#paper-glow)}
-  .leaf-body{stroke-width:1.55;stroke-linejoin:round}
+  .leaf-body{stroke-width:${sw(1.55)};stroke-linejoin:round}
   .leaf-vein{fill:none;stroke-linecap:round;opacity:.62}
-  .leaf-vein--mid{stroke-width:1.25}
-  .leaf-vein--side{stroke-width:.95;opacity:.48}
-  .vine-edge,.vine-core,.vine-highlight{fill:none;stroke-linecap:round;stroke-linejoin:round}
-  .vine-edge{stroke:${PALETTE.vineOuter};stroke-width:7.2}
-  .vine-core{stroke:${PALETTE.vineCore};stroke-width:3.3}
-  .vine-highlight{stroke:${PALETTE.vineHighlight};stroke-width:1;opacity:.32}
-  .petal-body{stroke-width:1.5;stroke-linejoin:round}
-  .petal-vein{fill:none;stroke-width:.95;stroke-linecap:round;opacity:.5}
-  .flower-center .curl{fill:none;stroke:${PALETTE.ink};stroke-width:1.35;stroke-linecap:round}
-  .flower-center .curl-dot{stroke-width:1.05}
-  .flower-center .disc{stroke-width:1.35}
+  .leaf-vein--mid{stroke-width:${sw(1.25)}}
+  .leaf-vein--side{stroke-width:${sw(0.95)};opacity:.48}
+  .vine-edge,.vine-core{fill:none;stroke-linecap:round;stroke-linejoin:round}
+  .vine-edge{stroke:${PALETTE.vineOuter};stroke-width:${sw(7.2)}}
+  .vine-core{stroke:${PALETTE.vineCore};stroke-width:${sw(3.3)}}
+  .petal-body{stroke-width:${sw(1.5)};stroke-linejoin:round}
+  .petal-vein{fill:none;stroke-width:${sw(0.95)};stroke-linecap:round;opacity:.5}
+  .flower-center .curl{fill:none;stroke:${PALETTE.ink};stroke-width:${sw(1.35)};stroke-linecap:round}
+  .flower-center .curl-dot{stroke-width:${sw(1.05)}}
+  .flower-center .disc{stroke-width:${sw(1.35)}}
 </style>
 <defs>
   <radialGradient id="paper-glow" cx="50%" cy="44%" r="72%">
@@ -90,16 +90,12 @@ export function renderSvg(model, scene, options = {}) {
     <stop offset="62%" stop-color="${PALETTE.paper}"/>
     <stop offset="100%" stop-color="#eee3cf"/>
   </radialGradient>
-  <mask id="letter-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="${W}" height="${H}">
-    <rect x="0" y="0" width="${W}" height="${H}" fill="#000"/>
-    <path d="${model.glyphPathData}" fill="#fff" fill-rule="evenodd" stroke="#fff" stroke-width="${options.dilate ?? 11}" stroke-linejoin="round"/>
-  </mask>
 </defs>
 <rect class="paper" x="0" y="0" width="${W}" height="${H}" fill="url(#paper-glow)"/>
-<g class="artwork" mask="url(#letter-mask)">
+<g class="artwork">
   <g class="layer layer--leaves">${leafPaths}</g>
   <g class="layer layer--veins">${veinPaths}</g>
-  <g class="layer layer--vines"><g class="vine-edges">${vineEdges}</g><g class="vine-cores">${vineCores}</g><g class="vine-highlights">${vineHighlights}</g></g>
+  <g class="layer layer--vines"><g class="vine-edges">${vineEdges}</g><g class="vine-cores">${vineCores}</g></g>
   <g class="layer layer--strays">${strayMarkup}</g>
   <g class="layer layer--flowers">${flowerMarkup}</g>
   <g class="layer layer--buds">${budMarkup}</g>

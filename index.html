@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Alex Sadler in bloom — Fleuron</title>
-  <meta name="description" content="A name grown from non-overlapping procedural flowers, leaves and vines. Pure vector SVG, generated in your browser after Lingdong Huang’s floral pattern algorithm.">
+  <meta name="description" content="A name grown from non-overlapping procedural flowers, leaves and vines at half scale. Two unclipped edge treatments in pure vector SVG, after Lingdong Huang’s floral pattern algorithm.">
   <meta name="theme-color" content="#0e211b">
   <meta property="og:title" content="A name, in bloom — Fleuron">
-  <meta property="og:description" content="Non-overlapping procedural floral lettering in pure SVG.">
+  <meta property="og:description" content="Non-overlapping procedural floral lettering in pure SVG, with spill-out and padded edge treatments.">
   <meta property="og:type" content="website">
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
   <link rel="preload" href="assets/Fraunces-BlackSoft.ttf" as="font" type="font/ttf" crossorigin>
@@ -35,52 +35,11 @@
       </a>
     </header>
 
-    <main class="layout">
-      <section class="stage" aria-label="Botanical lettering artwork">
-        <figure class="plate">
-          <div id="art" class="art" aria-live="polite" aria-busy="true">
-            <div class="art-placeholder">
-              <span class="art-placeholder__flower" aria-hidden="true"></span>
-              <span>Planting the first pattern…</span>
-            </div>
-          </div>
-          <figcaption class="plate__caption">
-            <span class="caption__name" id="captionName">Alex Sadler</span>
-            <span class="caption__meta"><span class="caption__spark" aria-hidden="true"></span><span id="captionNo">No. —</span></span>
-          </figcaption>
-        </figure>
-        <noscript>
-          <p class="stage__notice">This artwork is generated in your browser with JavaScript. Please enable it to see the lettering.</p>
-        </noscript>
-      </section>
-
+    <main class="page">
       <section class="intro" aria-labelledby="pageTitle">
-        <p class="eyebrow">Botanical lettering</p>
+        <p class="eyebrow">Botanical lettering · half-scale study</p>
         <h1 id="pageTitle">A name,<br><span class="accent">in bloom.</span></h1>
-        <p class="lede">Every letter is grown, not drawn. Anchors settle like seeds, cells are weighed and relaxed, and a least-turn forest threads the vines. Then the heavy cells bloom — and nothing overlaps by accident.</p>
-
-        <ul class="stats" aria-label="Pattern composition">
-          <li class="stat"><b id="statFlowers">—</b><span>blossoms</span></li>
-          <li class="stat"><b id="statLeaves">—</b><span>leaves</span></li>
-          <li class="stat"><b id="statBuds">—</b><span>buds</span></li>
-          <li class="stat"><b id="statVines">—</b><span>vines</span></li>
-        </ul>
-
-        <details class="method">
-          <summary>How the name is grown</summary>
-          <ol>
-            <li><b>Plant.</b> Weighted Mitchell best-candidate sampling scatters anchors inside the letterforms. Heavier anchors push their neighbours away, so they earn larger cells and are reserved for the main flowers.</li>
-            <li><b>Frame.</b> Each anchor’s Voronoi cell supplies corners for a second Voronoi diagram. A few weighted Lloyd moves spread those corners evenly while the heavy sites keep their breathing room.</li>
-            <li><b>Thread.</b> A least-turn depth-first walk builds a spanning forest across the corners, preferring shallow bends and a gentle turning bias. Hobby splines turn each path into a smooth vine.</li>
-            <li><b>Assign.</b> Vine ends claim the largest nearby heavy cell with a comfortable neck angle. Every free cell then becomes a leaf on the vine edge with the deepest pocket. Leftover cells become buds or loose petals.</li>
-            <li><b>Bloom.</b> Flowers cast a fan of rays to their cell boundary and fit Bézier petals to the longest ones. Leaves follow the longest axis of their pocket. Each ornament stays inside its own cell, so neighbouring plants never collide.</li>
-          </ol>
-          <p class="method__note">The letter silhouette is applied last as an exact vector mask, keeping counters sharp and every edge pure SVG.</p>
-        </details>
-
-        <p class="credit">
-          Algorithm after <a href="https://www.media.mit.edu/projects/non-overlapping-floral-patterns/overview/" target="_blank" rel="noopener noreferrer">Lingdong Huang</a>’s <cite>Filling Arbitrary Shapes with Non-Overlapping Procedural Floral Patterns</cite>, MIT Media Lab. Set in Fraunces. Every petal, leaf and vine is vector SVG.
-        </p>
+        <p class="lede">Every letter is grown, not drawn. At half the unit size, twice as many rows of vines, leaves and blossoms settle into each name. Nothing is cut by a mask now — the only question is what happens at the edge of a letter.</p>
       </section>
 
       <section class="controls" aria-label="Compose a pattern">
@@ -96,12 +55,97 @@
             <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M3 5.5h3.2l6.4 9H17m0 0-2.2-2.2M17 14.5l-2.2 2.2M3 14.5h3.2l1.9-2.7m4.4-6.3 1.3 1.9H17m0 0-2.2-2.2M17 5.5l-2.2 2.2"/></svg>
             New pattern
           </button>
-          <button id="downloadBtn" class="btn" type="button" disabled>
-            <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M10 3v9m0 0-3.2-3.2M10 12l3.2-3.2M3.5 14.5v1.7a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-1.7"/></svg>
-            Download SVG
-          </button>
+          <span class="actions__hint">Both options regrow together.</span>
         </div>
         <p id="status" class="status" role="status" aria-live="polite">Waking the garden…</p>
+      </section>
+
+      <section class="compare" aria-label="Two edge treatments">
+        <article class="option" aria-labelledby="optATitle">
+          <header class="option__head">
+            <div class="option__title">
+              <span class="option__tag">Option A</span>
+              <h2 id="optATitle">Let it spill outside</h2>
+            </div>
+            <p class="option__desc">Nothing is cut. A halo of guard cells <strong>18&nbsp;px beyond the letters</strong> lets whole flowers, leaves and vines finish outside the outline. Letters grow plush and lean into each other.</p>
+          </header>
+          <figure class="plate">
+            <div id="artA" class="art" aria-live="polite" aria-busy="true">
+              <div class="art-placeholder">
+                <span class="art-placeholder__flower" aria-hidden="true"></span>
+                <span>Planting Option A…</span>
+              </div>
+            </div>
+            <figcaption class="plate__caption">
+              <span class="caption__name"><b class="caption__letter">A</b><span id="captionNameA">Alex Sadler</span></span>
+              <span class="caption__meta">
+                <span id="captionNoA">No. —</span>
+                <button id="downloadA" class="caption__dl" type="button" aria-label="Download Option A as SVG" title="Download Option A as SVG" disabled>
+                  <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M10 3v9m0 0-3.2-3.2M10 12l3.2-3.2M3.5 14.5v1.7a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-1.7"/></svg>
+                </button>
+              </span>
+            </figcaption>
+          </figure>
+          <ul class="stats" aria-label="Option A composition">
+            <li class="stat"><b id="statFlowersA">—</b><span>blossoms</span></li>
+            <li class="stat"><b id="statLeavesA">—</b><span>leaves</span></li>
+            <li class="stat"><b id="statBudsA">—</b><span>buds</span></li>
+            <li class="stat"><b id="statVinesA">—</b><span>vines</span></li>
+            <li class="stat stat--tag">Unclipped</li>
+          </ul>
+        </article>
+
+        <article class="option" aria-labelledby="optBTitle">
+          <header class="option__head">
+            <div class="option__title">
+              <span class="option__tag">Option B</span>
+              <h2 id="optBTitle">Tucked inside with padding</h2>
+            </div>
+            <p class="option__desc">Every part stays in. Anchors sit inside a letter <strong>inset by 3&nbsp;px</strong>, and boundary guards hold the rim, leaving clean paper between the plants and the glyph edge.</p>
+          </header>
+          <figure class="plate">
+            <div id="artB" class="art" aria-live="polite" aria-busy="true">
+              <div class="art-placeholder">
+                <span class="art-placeholder__flower" aria-hidden="true"></span>
+                <span>Planting Option B…</span>
+              </div>
+            </div>
+            <figcaption class="plate__caption">
+              <span class="caption__name"><b class="caption__letter">B</b><span id="captionNameB">Alex Sadler</span></span>
+              <span class="caption__meta">
+                <span id="captionNoB">No. —</span>
+                <button id="downloadB" class="caption__dl" type="button" aria-label="Download Option B as SVG" title="Download Option B as SVG" disabled>
+                  <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M10 3v9m0 0-3.2-3.2M10 12l3.2-3.2M3.5 14.5v1.7a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-1.7"/></svg>
+                </button>
+              </span>
+            </figcaption>
+          </figure>
+          <ul class="stats" aria-label="Option B composition">
+            <li class="stat"><b id="statFlowersB">—</b><span>blossoms</span></li>
+            <li class="stat"><b id="statLeavesB">—</b><span>leaves</span></li>
+            <li class="stat"><b id="statBudsB">—</b><span>buds</span></li>
+            <li class="stat"><b id="statVinesB">—</b><span>vines</span></li>
+            <li class="stat stat--tag">Padded</li>
+          </ul>
+        </article>
+      </section>
+
+      <section class="notes" aria-label="About the method">
+        <details class="method">
+          <summary>How the name is grown</summary>
+          <ol>
+            <li><b>Plant.</b> Weighted Mitchell best-candidate sampling scatters anchors inside the working shape. Heavier anchors push their neighbours away, so they earn larger cells and are reserved for the main flowers.</li>
+            <li><b>Frame.</b> Each anchor’s Voronoi cell supplies corners for a second Voronoi diagram. A few weighted Lloyd moves spread those corners evenly while the heavy sites keep their breathing room.</li>
+            <li><b>Thread.</b> A least-turn walk builds a spanning forest across the corners, preferring shallow bends and a gentle turning bias. Hobby splines turn each path into a smooth vine, tightened where the edge of a letter is near.</li>
+            <li><b>Assign.</b> Vine ends claim the largest nearby heavy cell with a comfortable neck angle. Every free cell then becomes a leaf on the vine edge with the deepest pocket. Leftover cells become buds or loose petals.</li>
+            <li><b>Bloom.</b> Flowers cast a fan of rays to their cell boundary and fit Bézier petals to the longest ones. Leaves follow the longest axis of their pocket. Every ornament is generated whole inside its own cell — nothing is cropped by a mask.</li>
+            <li><b>Edge.</b> Option A bounds the outside with guard sites on a halo 18&nbsp;px beyond the glyph, so cells can spill past the letters but never run away. Option B erodes the glyph inward by 3&nbsp;px, samples anchors strictly inside that inset region and puts guard sites on its boundary, so every vine, leaf, petal and centre finishes inside the padded letter.</li>
+          </ol>
+          <p class="method__note">Both options use the same half-scale unit (4× the anchors of the first study) and the same palette. They are pure, unclipped vector SVG.</p>
+        </details>
+        <p class="credit">
+          Algorithm after <a href="https://www.media.mit.edu/projects/non-overlapping-floral-patterns/overview/" target="_blank" rel="noopener noreferrer">Lingdong Huang</a>’s <cite>Filling Arbitrary Shapes with Non-Overlapping Procedural Floral Patterns</cite>, MIT Media Lab. Set in Fraunces. Every petal, leaf and vine is vector SVG.
+        </p>
       </section>
     </main>
 

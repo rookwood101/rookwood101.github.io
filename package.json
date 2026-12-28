@@ -2,17 +2,17 @@
   "name": "floral-name",
   "version": "1.0.0",
   "private": true,
-  "description": "Non-overlapping procedural floral lettering, rendered in SVG.",
+  "description": "Non-overlapping procedural floral lettering in pure SVG, with spill-out and padded edge treatments.",
   "type": "module",
   "scripts": {
     "build": "esbuild src/main.js --bundle --minify --format=iife --target=es2020 --outfile=assets/app.js",
     "dev": "esbuild src/main.js --bundle --format=iife --target=es2020 --sourcemap --outfile=assets/app.js --watch",
     "serve": "python3 -m http.server 4173 --bind 127.0.0.1",
     "test": "node scripts/check.mjs",
-    "check:page": "node scripts/browser-check.mjs",
-    "preview": "node scripts/preview.mjs"
+    "check:page": "node scripts/browser-check.mjs"
   },
   "dependencies": {
+    "clipper-lib": "^6.4.2",
     "d3-delaunay": "^6.0.6",
     "opentype.js": "^2.0.2"
   },

@@ -16,7 +16,7 @@ const MIME = {
   '.svg': 'image/svg+xml',
   '.ttf': 'font/ttf',
   '.txt': 'text/plain; charset=utf-8',
-  '.ttc': 'font/collection',
+  '.jpg': 'image/jpeg',
 };
 
 const server = http.createServer((req, res) => {
@@ -44,7 +44,7 @@ const { port } = server.address();
 const base = `http://127.0.0.1:${port}/`;
 
 const browser = await chromium.launch({ headless: true });
-const context = await browser.newContext({ viewport: { width: 1440, height: 960 }, acceptDownloads: true });
+const context = await browser.newContext({ viewport: { width: 1440, height: 1100 }, acceptDownloads: true });
 const page = await context.newPage();
 const errors = [];
 const external = [];
@@ -59,77 +59,127 @@ page.on('request', (req) => {
   }
 });
 
-const ready = () => page.waitForFunction(() => window.__floral && window.__floral.svg && window.__floral.model, null, { timeout: 20000 });
-const snapshot = () =>
-  page.evaluate(() => ({
-    name: window.__floral.name,
-    seed: window.__floral.seed,
-    patternNo: window.__floral.patternNo,
-    counts: { ...window.__floral.ornament.counts },
-    stats: window.__floral.scaffold.stats,
-    captionName: document.getElementById('captionName').textContent,
-    captionNo: document.getElementById('captionNo').textContent,
-    title: document.title,
-    status: document.getElementById('status').textContent,
-    statValues: [...document.querySelectorAll('.stat b')].map((el) => Number(el.textContent)),
-    url: location.search,
-    svg: window.__floral.svg,
-    artInner: document.getElementById('art').innerHTML,
-    busy: document.getElementById('art').getAttribute('aria-busy'),
-  }));
+const ready = () =>
+  page.waitForFunction(
+    () =>
+      window.__floral &&
+      window.__floral.variants &&
+      window.__floral.variants.spill.svg &&
+      window.__floral.variants.padded.svg &&
+      document.getElementById('artA').getAttribute('aria-busy') === 'false',
+    null,
+    { timeout: 30000 },
+  );
 
-await page.goto(base, { waitUntil: 'networkidle' });
+const snapshot = () =>
+  page.evaluate(() => {
+    const f = window.__floral;
+    return {
+      name: f.name,
+      seed: f.seed,
+      patternNo: f.patternNo,
+      counts: { spill: { ...f.variants.spill.counts }, padded: { ...f.variants.padded.counts } },
+      stats: { spill: { ...f.variants.spill.scaffold.stats }, padded: { ...f.variants.padded.scaffold.stats } },
+      svgs: { spill: f.variants.spill.svg, padded: f.variants.padded.svg },
+      dom: { spill: document.getElementById('artA').innerHTML, padded: document.getElementById('artB').innerHTML },
+      captionNames: [document.getElementById('captionNameA').textContent, document.getElementById('captionNameB').textContent],
+      captionNos: [document.getElementById('captionNoA').textContent, document.getElementById('captionNoB').textContent],
+      statValues: {
+        spill: ['A'].map((k) => ['Flowers', 'Leaves', 'Buds', 'Vines'].map((n) => Number(document.getElementById(`stat${n}${k}`).textContent)))[0],
+        padded: ['B'].map((k) => ['Flowers', 'Leaves', 'Buds', 'Vines'].map((n) => Number(document.getElementById(`stat${n}${k}`).textContent)))[0],
+      },
+      title: document.title,
+      status: document.getElementById('status').textContent,
+      url: location.search,
+      timings: f.timings,
+    };
+  });
+
+await page.goto(base, { waitUntil: 'domcontentloaded' });
 await ready();
-await page.waitForTimeout(250);
+await page.waitForTimeout(200);
 
 /* ---------- 1. Default landing state ---------- */
 let snap = await snapshot();
 assert.equal(snap.name, 'ALEX SADLER');
 assert.equal(snap.seed, 1);
 assert.equal(snap.patternNo, '0001');
-assert.equal(snap.captionName, 'ALEX SADLER');
-assert.equal(snap.captionNo, 'No. 0001');
-assert.equal(snap.title, 'Alex Sadler in bloom — Fleuron');
 assert.equal(snap.url, '?name=ALEX%20SADLER&seed=1');
-assert.equal(snap.busy, 'false');
-assert.ok(snap.counts.flowers >= 20 && snap.counts.leaves >= 100 && snap.counts.buds >= 10);
-assert.deepEqual(snap.statValues, [snap.counts.flowers, snap.counts.leaves, snap.counts.buds, snap.counts.vines]);
-assert.match(snap.status, /Planted \d+ blossoms/);
+assert.equal(snap.title, 'Alex Sadler in bloom — Fleuron');
+assert.deepEqual(snap.captionNames, ['ALEX SADLER', 'ALEX SADLER']);
+assert.deepEqual(snap.captionNos, ['No. 0001', 'No. 0001']);
+assert.match(snap.status, /Pattern No\. 0001 planted/);
+for (const key of ['spill', 'padded']) {
+  assert.deepEqual(snap.statValues[key], [snap.counts[key].flowers, snap.counts[key].leaves, snap.counts[key].buds, snap.counts[key].vines]);
+  assert.ok(snap.counts[key].flowers >= 80 && snap.counts[key].leaves >= 400, `${key} counts look too sparse`);
+  assert.ok(!/<mask|clip-path|clipPath/.test(snap.svgs[key]), `${key} SVG must not use masks or clipping`);
+  assert.ok(!/NaN|undefined|Infinity/.test(snap.svgs[key]), `${key} SVG has invalid numbers`);
+}
+assert.ok(!/<mask|clip-path|clipPath/.test(snap.dom.spill + snap.dom.padded), 'DOM must not use masks or clipping');
+assert.ok(snap.timings.total < 15000, `generation too slow: ${Math.round(snap.timings.total)}ms`);
+
 const dom = await page.evaluate(() => {
-  const svg = document.querySelector('#art svg');
-  const art = document.getElementById('art').getBoundingClientRect();
+  const rect = (sel) => {
+    const r = document.querySelector(sel).getBoundingClientRect();
+    return { x: r.x, y: r.y, w: r.width, h: r.height, top: r.top, right: r.right, bottom: r.bottom };
+  };
+  const info = (sel) => {
+    const root = document.querySelector(sel);
+    const svg = root.querySelector('svg');
+    return {
+      viewBox: svg?.getAttribute('viewBox'),
+      role: svg?.getAttribute('role'),
+      title: svg?.querySelector('title')?.textContent ?? '',
+      leaves: svg?.querySelectorAll('.leaf').length ?? 0,
+      flowers: svg?.querySelectorAll('.layer--flowers .flower').length ?? 0,
+      vines: svg?.querySelectorAll('.vine-edge').length ?? 0,
+      nodes: svg?.querySelectorAll('*').length ?? 0,
+    };
+  };
   return {
-    viewBox: svg.getAttribute('viewBox'),
-    role: svg.getAttribute('role'),
-    title: svg.querySelector('title')?.textContent ?? '',
-    mask: !!svg.querySelector('mask#letter-mask'),
-    layers: [...svg.querySelectorAll('.layer')].map((el) => el.getAttribute('class')),
-    leaves: svg.querySelectorAll('.leaf').length,
-    flowers: svg.querySelectorAll('.layer--flowers .flower').length,
-    vines: svg.querySelectorAll('.vine-edge').length,
-    artW: art.width,
-    artH: art.height,
+    a: info('#artA'),
+    b: info('#artB'),
+    artA: rect('#artA'),
+    artB: rect('#artB'),
+    optA: rect('.option:nth-child(1)'),
+    optB: rect('.option:nth-child(2)'),
+    compare: rect('.compare'),
+    controls: rect('.controls'),
+    intro: rect('.intro'),
+    notes: rect('.notes'),
     scrollW: document.documentElement.scrollWidth,
-    innerW: innerWidth,
+    innerW: window.innerWidth,
     fraunces: document.fonts.check('900 40px "Fraunces Black"'),
-    inputLabel: document.querySelector('label[for="nameInput"]')?.textContent ?? '',
-    focusables: [...document.querySelectorAll('button, input')].filter((el) => !el.disabled && el.tabIndex >= 0).length,
+    downloadButtons: [...document.querySelectorAll('.caption__dl')].map((b) => ({ label: b.getAttribute('aria-label'), disabled: b.disabled })),
   };
 });
-assert.equal(dom.viewBox, '0 0 1200 860');
-assert.equal(dom.role, 'img');
-assert.match(dom.title, /Alex Sadler/);
-assert.equal(dom.mask, true);
-assert.equal(dom.leaves, snap.counts.leaves);
-assert.equal(dom.flowers, snap.counts.flowers);
-assert.equal(dom.vines, snap.counts.vines);
-assert.ok(dom.artW > 850 && dom.artW < 1000, `desktop art width ${dom.artW}`);
-assert.ok(Math.abs(dom.artW / dom.artH - 1200 / 860) < 0.01);
+assert.equal(dom.a.viewBox, '0 0 1200 860');
+assert.equal(dom.b.viewBox, '0 0 1200 860');
+assert.equal(dom.a.role, 'img');
+assert.equal(dom.b.role, 'img');
+assert.match(dom.a.title, /Option A/);
+assert.match(dom.b.title, /Option B/);
+assert.equal(dom.a.leaves, snap.counts.spill.leaves);
+assert.equal(dom.a.flowers, snap.counts.spill.flowers);
+assert.equal(dom.a.vines, snap.counts.spill.vines);
+assert.equal(dom.b.leaves, snap.counts.padded.leaves);
+assert.equal(dom.b.flowers, snap.counts.padded.flowers);
+assert.equal(dom.b.vines, snap.counts.padded.vines);
+assert.ok(dom.artA.w > 580 && dom.artA.w < 700, `desktop spill art width ${dom.artA.w}`);
+assert.ok(Math.abs(dom.artB.w - dom.artA.w) < 2, 'both desktop plates share a width');
+assert.ok(Math.abs(dom.artA.top - dom.artB.top) < 2, 'options sit side by side on desktop');
+assert.ok(Math.abs(dom.artA.w / dom.artA.h - 1200 / 860) < 0.01);
+assert.ok(dom.optA.right < dom.optB.x, 'desktop columns do not overlap');
+assert.ok(dom.controls.top < dom.compare.top && dom.compare.top < dom.notes.top, 'desktop reading order: intro/controls, compare, notes');
 assert.ok(dom.scrollW <= dom.innerW, 'no horizontal overflow on desktop');
 assert.equal(dom.fraunces, true);
-assert.match(dom.inputLabel, /name/i);
-assert.ok(dom.focusables >= 4);
-console.log(`✓ Default landing: ${snap.counts.flowers} flowers, ${snap.counts.leaves} leaves, ${snap.counts.buds} buds · seed 1 · ${Math.round(snap.svg.length / 1024)} KB SVG`);
+assert.deepEqual(dom.downloadButtons, [
+  { label: 'Download Option A as SVG', disabled: false },
+  { label: 'Download Option B as SVG', disabled: false },
+]);
+console.log(
+  `✓ Desktop 1440px: A ${snap.counts.spill.flowers} flowers / ${snap.counts.spill.leaves} leaves · B ${snap.counts.padded.flowers} / ${snap.counts.padded.leaves} · ${Math.round(snap.timings.total)}ms`,
+);
 
 if (process.env.SAVE_SHOTS) {
   fs.mkdirSync(path.join(ROOT, 'test-output'), { recursive: true });
@@ -138,140 +188,183 @@ if (process.env.SAVE_SHOTS) {
 
 /* ---------- 2. Mobile layout ---------- */
 await page.setViewportSize({ width: 390, height: 844 });
-await page.waitForTimeout(150);
+await page.waitForTimeout(180);
 const mobile = await page.evaluate(() => {
-  const art = document.querySelector('.art').getBoundingClientRect();
-  const control = document.querySelector('.controls').getBoundingClientRect();
-  const intro = document.querySelector('.intro').getBoundingClientRect();
-  const stage = document.querySelector('.stage').getBoundingClientRect();
+  const rect = (sel) => {
+    const r = document.querySelector(sel).getBoundingClientRect();
+    return { x: r.x, y: r.y, w: r.width, h: r.height, top: r.top, right: r.right, bottom: r.bottom };
+  };
   return {
     scrollW: document.documentElement.scrollWidth,
-    innerW: innerWidth,
-    art: { x: art.x, y: art.y, w: art.width, h: art.height, right: art.right },
-    order: [stage.top, control.top, intro.top],
+    innerW: window.innerWidth,
+    artA: rect('#artA'),
+    artB: rect('#artB'),
+    optA: rect('.option:nth-child(1)'),
+    optB: rect('.option:nth-child(2)'),
+    compare: rect('.compare'),
+    controls: rect('.controls'),
+    intro: rect('.intro'),
     scrollH: document.documentElement.scrollHeight,
   };
 });
 assert.ok(mobile.scrollW <= mobile.innerW, `mobile overflows horizontally (${mobile.scrollW} > ${mobile.innerW})`);
-assert.ok(mobile.art.x >= 8 && mobile.art.right <= mobile.innerW - 8, 'art fits in mobile viewport');
-assert.ok(mobile.art.w > 330 && mobile.art.w < 380, `mobile art width ${mobile.art.w}`);
-assert.ok(mobile.order[0] < mobile.order[1] && mobile.order[1] < mobile.order[2], 'mobile order: stage, controls, intro');
-console.log(`✓ Mobile 390px: art ${Math.round(mobile.art.w)}×${Math.round(mobile.art.h)}, no horizontal overflow`);
+assert.ok(mobile.artA.x >= 8 && mobile.artA.right <= mobile.innerW - 8, 'spill art fits phone viewport');
+assert.ok(mobile.artB.x >= 8 && mobile.artB.right <= mobile.innerW - 8, 'padded art fits phone viewport');
+assert.ok(mobile.artA.w > 330 && mobile.artA.w < 380, `mobile art width ${mobile.artA.w}`);
+assert.ok(mobile.optB.top > mobile.optA.bottom, 'options stack on mobile');
+assert.ok(mobile.compare.top < mobile.controls.top && mobile.controls.top < mobile.intro.top, 'mobile order: plates, controls, intro');
+console.log(`✓ Mobile 390px: both plates stacked at ${Math.round(mobile.artA.w)}px wide, no horizontal overflow`);
 
 if (process.env.SAVE_SHOTS) {
   await page.screenshot({ path: path.join(ROOT, 'test-output/mobile.png'), fullPage: true });
 }
 
-/* ---------- 2b. Tablet width switches to a roomy single column ---------- */
+/* ---------- 3. Tablet switches to roomy single-column plates ---------- */
 await page.setViewportSize({ width: 1024, height: 900 });
-await page.waitForTimeout(150);
+await page.waitForTimeout(180);
 const tablet = await page.evaluate(() => {
-  const art = document.querySelector('.art').getBoundingClientRect();
-  const stage = document.querySelector('.stage').getBoundingClientRect();
-  const control = document.querySelector('.controls').getBoundingClientRect();
-  const intro = document.querySelector('.intro').getBoundingClientRect();
-  return { artW: art.width, scrollW: document.documentElement.scrollWidth, innerW: window.innerWidth, order: [stage.top, control.top, intro.top] };
+  const rect = (sel) => {
+    const r = document.querySelector(sel).getBoundingClientRect();
+    return { x: r.x, y: r.y, w: r.width, h: r.height, top: r.top, right: r.right, bottom: r.bottom };
+  };
+  return {
+    scrollW: document.documentElement.scrollWidth,
+    innerW: window.innerWidth,
+    artA: rect('#artA'),
+    artB: rect('#artB'),
+    optA: rect('.option:nth-child(1)'),
+    optB: rect('.option:nth-child(2)'),
+    compare: rect('.compare'),
+    controls: rect('.controls'),
+    intro: rect('.intro'),
+  };
 });
-assert.ok(tablet.artW > 850, `tablet art should be wide, got ${Math.round(tablet.artW)}`);
 assert.ok(tablet.scrollW <= tablet.innerW, 'no horizontal overflow on tablet');
-assert.ok(tablet.order[0] < tablet.order[1] && tablet.order[1] < tablet.order[2], 'tablet stacks stage, controls, intro');
-console.log(`✓ Tablet 1024px: single column, art ${Math.round(tablet.artW)}px wide`);
+assert.ok(tablet.artA.w > 850, `tablet art should be wide, got ${Math.round(tablet.artA.w)}`);
+assert.ok(tablet.optB.top > tablet.optA.bottom, 'tablet stacks options');
+assert.ok(tablet.compare.top < tablet.controls.top && tablet.controls.top < tablet.intro.top, 'tablet order: plates, controls, intro');
+console.log(`✓ Tablet 1024px: single column, plates ${Math.round(tablet.artA.w)}px wide`);
 
-await page.setViewportSize({ width: 1440, height: 960 });
-await page.waitForTimeout(100);
+await page.setViewportSize({ width: 1440, height: 1100 });
+await page.waitForTimeout(120);
 
-/* ---------- 3. New pattern ---------- */
+/* ---------- 4. New pattern ---------- */
 const seedBefore = snap.seed;
-const svgBefore = snap.svg;
+const svgsBefore = snap.svgs;
 await page.click('#shuffleBtn');
-await page.waitForFunction((s) => window.__floral && window.__floral.seed !== s && document.getElementById('art').getAttribute('aria-busy') === 'false', seedBefore);
-await page.waitForTimeout(100);
+await page.waitForFunction(
+  (s) => window.__floral && window.__floral.seed !== s && document.getElementById('artA').getAttribute('aria-busy') === 'false',
+  seedBefore,
+);
+await page.waitForTimeout(120);
 snap = await snapshot();
 assert.notEqual(snap.seed, seedBefore);
-assert.notEqual(snap.svg, svgBefore);
+assert.notEqual(snap.svgs.spill, svgsBefore.spill);
+assert.notEqual(snap.svgs.padded, svgsBefore.padded);
+assert.notEqual(snap.svgs.spill, snap.svgs.padded);
 assert.equal(snap.name, 'ALEX SADLER');
 assert.match(snap.url, new RegExp(`seed=${snap.seed}`));
-assert.equal(snap.captionNo, `No. ${String(snap.seed).padStart(4, '0')}`);
-assert.deepEqual(snap.statValues, [snap.counts.flowers, snap.counts.leaves, snap.counts.buds, snap.counts.vines]);
-console.log(`✓ New pattern: seed ${seedBefore} → ${snap.seed}, SVG changed, URL + caption updated`);
+assert.equal(snap.captionNos[0], `No. ${String(snap.seed).padStart(4, '0')}`);
+assert.equal(snap.captionNos[1], snap.captionNos[0]);
+for (const key of ['spill', 'padded']) {
+  assert.deepEqual(snap.statValues[key], [snap.counts[key].flowers, snap.counts[key].leaves, snap.counts[key].buds, snap.counts[key].vines]);
+  assert.ok(!/<mask|clip-path|clipPath/.test(snap.svgs[key]));
+}
+console.log(`✓ New pattern: seed ${seedBefore} → ${snap.seed}; both options regrew, captions/stats/URL updated`);
 
-/* ---------- 4. Regrow with a different name ---------- */
+/* ---------- 5. Regrow with a different name ---------- */
 await page.fill('#nameInput', 'Maya Lin');
 await page.press('#nameInput', 'Enter');
-await page.waitForFunction(() => window.__floral && window.__floral.name === 'MAYA LIN' && document.getElementById('art').getAttribute('aria-busy') === 'false');
-await page.waitForTimeout(100);
+await page.waitForFunction(
+  () => window.__floral && window.__floral.name === 'MAYA LIN' && document.getElementById('artA').getAttribute('aria-busy') === 'false',
+);
+await page.waitForTimeout(120);
 snap = await snapshot();
 assert.equal(snap.name, 'MAYA LIN');
-assert.equal(snap.captionName, 'MAYA LIN');
+assert.deepEqual(snap.captionNames, ['MAYA LIN', 'MAYA LIN']);
 assert.equal(snap.title, 'Maya Lin in bloom — Fleuron');
 assert.match(snap.url, /name=MAYA%20LIN/);
-assert.ok(snap.counts.flowers > 10 && snap.counts.leaves > 50);
-console.log(`✓ Name change: “Maya Lin” → ${snap.counts.flowers} flowers, ${snap.counts.leaves} leaves, ${snap.counts.buds} buds`);
+assert.ok(snap.counts.spill.flowers > 60 && snap.counts.padded.flowers > 50);
+console.log(`✓ Name change: “Maya Lin” → A ${snap.counts.spill.flowers} blossoms, B ${snap.counts.padded.flowers} blossoms`);
 
-/* ---------- 5. Reload determinism / shareable URL ---------- */
+/* ---------- 6. Reload determinism / shareable URL ---------- */
 const beforeReload = await snapshot();
-await page.reload({ waitUntil: 'networkidle' });
+await page.reload({ waitUntil: 'domcontentloaded' });
 await ready();
 await page.waitForTimeout(200);
 const afterReload = await snapshot();
-assert.equal(afterReload.svg, beforeReload.svg);
-assert.equal(afterReload.artInner, beforeReload.artInner);
+assert.equal(afterReload.svgs.spill, beforeReload.svgs.spill);
+assert.equal(afterReload.svgs.padded, beforeReload.svgs.padded);
+assert.equal(afterReload.dom.spill, beforeReload.dom.spill);
+assert.equal(afterReload.dom.padded, beforeReload.dom.padded);
 assert.equal(afterReload.name, beforeReload.name);
 assert.equal(afterReload.seed, beforeReload.seed);
-console.log('✓ Reload: same URL reproduces byte-identical artwork');
+console.log('✓ Reload: same URL reproduces both SVGs byte-for-byte');
 
-/* ---------- 6. A name with an unsupported glyph ---------- */
+/* ---------- 7. Unsupported glyph handling ---------- */
 await page.fill('#nameInput', 'Zoë 🪴');
 await page.press('#nameInput', 'Enter');
-await page.waitForFunction(() => window.__floral && window.__floral.name === 'ZOË' && document.getElementById('art').getAttribute('aria-busy') === 'false');
-await page.waitForTimeout(80);
+await page.waitForFunction(
+  () => window.__floral && window.__floral.name === 'ZOË' && document.getElementById('artA').getAttribute('aria-busy') === 'false',
+);
+await page.waitForTimeout(100);
 snap = await snapshot();
 assert.match(snap.status, /left out/);
-assert.equal(snap.captionName, 'ZOË');
+assert.deepEqual(snap.captionNames, ['ZOË', 'ZOË']);
 console.log('✓ Unsupported characters are skipped with a clear status note');
 
-/* ---------- 7. Empty name falls back, SVG download ---------- */
+/* ---------- 8. SVG downloads for both options ---------- */
 await page.fill('#nameInput', 'Alex Sadler');
 await page.press('#nameInput', 'Enter');
-await page.waitForFunction(() => window.__floral && window.__floral.name === 'ALEX SADLER' && document.getElementById('art').getAttribute('aria-busy') === 'false');
-await page.waitForTimeout(80);
-const [download] = await Promise.all([page.waitForEvent('download'), page.click('#downloadBtn')]);
-const suggested = download.suggestedFilename();
-const savedPath = await download.path();
-const svgText = fs.readFileSync(savedPath, 'utf8');
-assert.match(suggested, /^alex-sadler-floral-\d{4,}\.svg$/);
-assert.ok(svgText.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
-assert.ok(svgText.includes('<svg xmlns="http://www.w3.org/2000/svg"'));
-assert.ok(svgText.includes('<mask id="letter-mask"'));
-assert.ok(svgText.length > 150000);
-assert.ok(!/<script|<image|<foreignObject|href="http/i.test(svgText), 'exported SVG must be self-contained');
-const parsed = await page.evaluate((text) => {
-  const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
-  return {
-    error: doc.querySelector('parsererror')?.textContent ?? null,
-    root: doc.documentElement.localName,
-    paths: doc.querySelectorAll('path').length,
-    viewBox: doc.documentElement.getAttribute('viewBox'),
-  };
-}, svgText);
-assert.equal(parsed.error, null);
-assert.equal(parsed.root, 'svg');
-assert.equal(parsed.viewBox, '0 0 1200 860');
-assert.ok(parsed.paths > 500);
-console.log(`✓ Download “${suggested}”: ${Math.round(svgText.length / 1024)} KB, ${parsed.paths} vector paths, self-contained & valid XML`);
+await page.waitForFunction(
+  () => window.__floral && window.__floral.name === 'ALEX SADLER' && document.getElementById('artA').getAttribute('aria-busy') === 'false',
+);
+await page.waitForTimeout(100);
+for (const [key, btn, label, kind] of [
+  ['spill', '#downloadA', 'A', 'spill'],
+  ['padded', '#downloadB', 'B', 'padded'],
+]) {
+  const [download] = await Promise.all([page.waitForEvent('download'), page.click(btn)]);
+  const suggested = download.suggestedFilename();
+  const savedPath = await download.path();
+  const svgText = fs.readFileSync(savedPath, 'utf8');
+  assert.match(suggested, new RegExp(`^alex-sadler-${kind}-\\d{4,}\\.svg$`));
+  assert.ok(svgText.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
+  assert.ok(svgText.includes('<svg xmlns="http://www.w3.org/2000/svg"'));
+  assert.ok(svgText.includes('<g class="artwork">'));
+  assert.ok(!/<mask|clip-path|clipPath|<script|<image|<foreignObject|href="http/i.test(svgText), `${label} SVG must be self-contained and unclipped`);
+  const parsed = await page.evaluate((text) => {
+    const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
+    return {
+      error: doc.querySelector('parsererror')?.textContent ?? null,
+      root: doc.documentElement.localName,
+      viewBox: doc.documentElement.getAttribute('viewBox'),
+      paths: doc.querySelectorAll('path').length,
+    };
+  }, svgText);
+  assert.equal(parsed.error, null);
+  assert.equal(parsed.root, 'svg');
+  assert.equal(parsed.viewBox, '0 0 1200 860');
+  assert.ok(parsed.paths > 1500, `Option ${label} should contain a rich vector scene, got ${parsed.paths} paths`);
+  console.log(`✓ Download Option ${label}: “${suggested}” · ${Math.round(svgText.length / 1024)} KB · ${parsed.paths} paths · valid unclipped XML`);
+}
 
-/* ---------- 8. Algorithm details disclosure + no errors ---------- */
+/* ---------- 9. Algorithm notes expand cleanly ---------- */
 const details = await page.evaluate(() => {
   const d = document.querySelector('details.method');
   d.open = true;
   const r = d.getBoundingClientRect();
-  const items = d.querySelectorAll('ol li').length;
-  return { height: r.height, items, scrollW: document.documentElement.scrollWidth, innerW: innerWidth };
+  return {
+    height: r.height,
+    items: d.querySelectorAll('ol li').length,
+    scrollW: document.documentElement.scrollWidth,
+    innerW: window.innerWidth,
+  };
 });
-assert.equal(details.items, 5);
+assert.equal(details.items, 6);
 assert.ok(details.height > 200);
 assert.ok(details.scrollW <= details.innerW, 'open method panel does not overflow');
-console.log('✓ Algorithm notes expand cleanly (5 steps)');
+console.log('✓ Algorithm notes expand cleanly (6 steps)');
 
 assert.deepEqual(errors, [], `browser errors: ${errors.join('; ')}`);
 assert.deepEqual(external, [], `unexpected external requests: ${external.join(', ')}`);

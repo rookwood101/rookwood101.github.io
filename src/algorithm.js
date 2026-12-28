@@ -10,24 +10,25 @@ import {
   sub,
   mul,
   mix,
-  cross,
-  bboxOf,
 } from './geom.js';
-import { voronoi, solveTridiagonal, segmentIntersection } from './voronoi.js';
+import { voronoi, solveTridiagonal } from './voronoi.js';
 
 export const DEFAULTS = {
-  density: 0.0010,
-  minSites: 36,
-  maxSites: 520,
+  // 4x the original anchor area density = half the linear cell size, so roughly
+  // twice as many rows of leaves, buds and blossoms fit into each letter.
+  density: 0.0040,
+  minSites: 80,
+  maxSites: 1800,
   heavyFraction: 0.145,
   heavyWeight: 2.0,
   sampleTries: 16,
   relaxIterations: 3,
   rightTurn: Math.PI * 0.38, // 68 degrees; reference uses 45
   leftTurn: Math.PI * 0.46, // 83 degrees; reference uses 90
-  minCellArea: 5,
-  siteClearance: 2.4,
+  minCellArea: 0.8,
+  siteClearance: 0.9,
   budChance: 0.52, // not every open path end needs a bud; the rest become leaves
+  guardSpacing: 2.0, // boundary guard spacing for the padded variant
 };
 
 const TWO_PI = Math.PI * 2;
@@ -42,43 +43,69 @@ function normAngle(a) {
 /* 1. Weighted Mitchell best-candidate sampling                        */
 /* ------------------------------------------------------------------ */
 
-function sampleSites(model, rng, n, heavyCount, weightHeavy, tries, clearance) {
+function buildCandidateGrid(shape, cellSize = 4.6) {
+  const b = shape.bbox;
+  const cols = Math.max(1, Math.ceil(b.w / cellSize));
+  const rows = Math.max(1, Math.ceil(b.h / cellSize));
+  const cells = [];
+  for (let gy = 0; gy < rows; gy++) {
+    const y = b.y0 + (gy + 0.5) * cellSize;
+    for (let gx = 0; gx < cols; gx++) {
+      const x = b.x0 + (gx + 0.5) * cellSize;
+      if (shape.inside([x, y])) cells.push([x, y]);
+    }
+  }
+  return { cells, cellSize };
+}
+
+function sampleSites(shape, rng, n, heavyCount, weightHeavy, tries, clearance) {
   const sites = [];
   const weights = [];
   const nHeavy = Math.min(heavyCount, n);
+  const grid = buildCandidateGrid(shape);
+  const cs = grid.cells.length ? grid.cellSize : 1;
+  const half = cs * 0.5;
+  const drawCandidate = () => {
+    for (let attempt = 0; attempt < 60; attempt++) {
+      if (!grid.cells.length) break;
+      const base = grid.cells[rng.int(grid.cells.length)];
+      const q = [base[0] + rng.range(-half, half), base[1] + rng.range(-half, half)];
+      if (!shape.inside(q)) continue;
+      if (clearance > 0 && shape.distToOutline(q, clearance) < clearance) continue;
+      return q;
+    }
+    return null;
+  };
+
   for (let i = 0; i < n; i++) {
     const w = i < nHeavy ? weightHeavy : 1.0;
     let bestP = null;
-    let bestD = -1;
+    let bestD2 = -1;
     for (let t = 0; t < tries; t++) {
-      let p = null;
-      for (let triesInside = 0; triesInside < 80; triesInside++) {
-        const q = [rng.range(0, model.width), rng.range(0, model.height)];
-        if (!model.inside(q)) continue;
-        if (clearance > 0 && model.distToOutline(q, clearance) < clearance) continue;
-        p = q;
-        break;
-      }
+      const p = drawCandidate();
       if (!p) continue;
-      let d = Infinity;
+      // Weighted squared distance: min_k |p - site_k|^2 / weight_k^2.
+      let minSq = Infinity;
       for (let k = 0; k < sites.length; k++) {
-        const dk = dist(p, sites[k]) / weights[k];
-        if (dk < d) d = dk;
+        const dx = p[0] - sites[k][0];
+        const dy = p[1] - sites[k][1];
+        const q = (dx * dx + dy * dy) / (weights[k] * weights[k]);
+        if (q < minSq) minSq = q;
       }
-      if (d > bestD) {
-        bestD = d;
+      if (minSq > bestD2) {
+        bestD2 = minSq;
         bestP = p;
       }
     }
-    // Very thin glyph fragments can defeat rejection sampling; allow a looser
-    // fallback rather than dropping a site.
+    // Very thin slivers can defeat the clearance check; relax it as a fallback.
     if (!bestP) {
-      for (let t = 0; t < 400 && !bestP; t++) {
-        const q = [rng.range(0, model.width), rng.range(0, model.height)];
-        if (model.inside(q)) bestP = q;
+      for (let t = 0; t < 300 && !bestP; t++) {
+        const base = grid.cells[rng.int(grid.cells.length)];
+        const q = [base[0] + rng.range(-half, half), base[1] + rng.range(-half, half)];
+        if (shape.inside(q)) bestP = q;
       }
-      if (!bestP) continue;
     }
+    if (!bestP) continue;
     sites.push(bestP);
     weights.push(w);
   }
@@ -86,7 +113,7 @@ function sampleSites(model, rng, n, heavyCount, weightHeavy, tries, clearance) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 2. Voronoi cells clipped to the letter shape                        */
+/* 2. Voronoi cells (with optional guard sites for padded letters)      */
 /* ------------------------------------------------------------------ */
 
 function fixOrientation(ring, wantCCW) {
@@ -96,17 +123,14 @@ function fixOrientation(ring, wantCCW) {
 }
 
 /**
- * The Voronoi cells stay convex in the plane. Their intersection with the
- * letter silhouette supplies the centroid of each site; the silhouette itself
- * is applied as an exact vector mask at render time. This keeps the corner
- * graph intact even inside narrow glyph strokes and handles counters (holes)
- * without approximation.
+ * Build one convex Voronoi cell per ornament-bearing site. `raw` may contain
+ * extra guard cells at the end (used by the padded variant); only the first
+ * `sites.length` cells are kept.
  */
-function buildClippedCells(sites, weights, model, minArea) {
-  const raw = voronoi(sites, [-4, -4, model.width + 4, model.height + 4]);
+function buildCells(raw, sites, weights, minArea) {
   const cells = [];
-  for (let i = 0; i < raw.length; i++) {
-    const outer = fixOrientation(dedupeRing(raw[i], 1e-4), true);
+  for (let i = 0; i < sites.length; i++) {
+    const outer = fixOrientation(dedupeRing(raw[i] ?? [], 1e-4), true);
     if (outer.length < 3) continue;
     const area = ringArea(outer);
     if (area < minArea) continue;
@@ -121,103 +145,57 @@ function buildClippedCells(sites, weights, model, minArea) {
       area,
       netArea: area,
       nodeIds: [],
-      inside: true,
     });
   }
   return cells;
 }
 
-/** Point in a convex ring (either winding) by checking all edge half-planes. */
-function pointInConvex(p, ring) {
-  let pos = 0;
-  let neg = 0;
-  for (let i = 0, n = ring.length; i < n; i++) {
-    const a = ring[i];
-    const b = ring[(i + 1) % n];
-    const c = (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
-    if (c > 1e-9) pos++;
-    else if (c < -1e-9) neg++;
-    if (pos && neg) return false;
-  }
-  return true;
-}
-
-function boxesOverlap(a, b) {
-  return !(a.x1 < b.x0 || a.x0 > b.x1 || a.y1 < b.y0 || a.y0 > b.y1);
-}
-
-/** True when a convex Voronoi cell lies wholly inside the letter shape. */
-function cellIsInsideGlyph(cell, model) {
-  if (!model.inside(cell.site)) return false;
-  const ring = cell.ring;
-  const box = bboxOf(ring);
-  for (const contour of model.contours) {
-    if (!boxesOverlap(box, contour.bbox)) continue;
-    const pts = contour.pts;
-    for (let i = 0; i < pts.length; i++) {
-      const a = pts[i];
-      const b = pts[(i + 1) % pts.length];
-      const ex0 = Math.min(a[0], b[0]);
-      const ex1 = Math.max(a[0], b[0]);
-      const ey0 = Math.min(a[1], b[1]);
-      const ey1 = Math.max(a[1], b[1]);
-      if (ex1 < box.x0 || ex0 > box.x1 || ey1 < box.y0 || ey0 > box.y1) continue;
-      if (pointInConvex(a, ring)) return false;
-      for (let j = 0; j < ring.length; j++) {
-        const c = ring[j];
-        const d = ring[(j + 1) % ring.length];
-        if (segmentIntersection(c, d, a, b)) return false;
-      }
-    }
-  }
-  return true;
-}
-
 /**
- * Approximate centroid of the part of a boundary cell lying inside the
- * glyph, using a stratified 12x12 sample. The exact value is not needed for
- * an anchor; it only has to sit comfortably inside the letter.
+ * Place guard sites along every boundary ring of the padded letter shape.
+ * Guard cells are not rendered: they only stop the real cells from spilling
+ * outside the shape, so every ornament can be generated whole and un-clipped.
  */
-function sampledClippedCentroid(cell, model) {
-  const box = bboxOf(cell.ring);
-  const K = 12;
-  let sx = 0;
-  let sy = 0;
-  const accepted = [];
-  for (let gy = 0; gy < K; gy++) {
-    const y = box.y0 + ((gy + 0.5) / K) * box.h;
-    for (let gx = 0; gx < K; gx++) {
-      const x = box.x0 + ((gx + 0.5) / K) * box.w;
-      const p = [x, y];
-      if (!pointInConvex(p, cell.ring)) continue;
-      if (!model.inside(p)) continue;
-      sx += x;
-      sy += y;
-      accepted.push(p);
+function sampleGuards(shape, spacing) {
+  const guards = [];
+  for (const ringObj of shape.rings) {
+    const pts = ringObj.pts;
+    const n = pts.length;
+    if (!n) continue;
+    const segLen = [];
+    let total = 0;
+    for (let i = 0; i < n; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % n];
+      const d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      segLen.push(d);
+      total += d;
+    }
+    if (total < spacing * 0.5) continue;
+    const count = Math.max(3, Math.ceil(total / spacing));
+    const step = total / count;
+    let seg = 0;
+    let segStart = 0;
+    for (let k = 0; k < count; k++) {
+      // Offset by half a step so guards straddle corners instead of sitting on them.
+      const target = (k + 0.5) * step;
+      while (seg < n - 1 && segStart + segLen[seg] < target) {
+        segStart += segLen[seg];
+        seg++;
+      }
+      const a = pts[seg];
+      const b = pts[(seg + 1) % n];
+      const t = segLen[seg] > 1e-9 ? (target - segStart) / segLen[seg] : 0;
+      guards.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
     }
   }
-  if (!accepted.length) return null;
-  const c = [sx / accepted.length, sy / accepted.length];
-  if (model.inside(c)) return c;
-  // A concave piece of the glyph can put the mean outside the shape; use
-  // the sampled point closest to that mean instead.
-  let best = accepted[0];
-  let bestD = Infinity;
-  for (const p of accepted) {
-    const d = (p[0] - c[0]) ** 2 + (p[1] - c[1]) ** 2;
-    if (d < bestD) {
-      bestD = d;
-      best = p;
-    }
-  }
-  return best;
+  return guards;
 }
 
 /* ------------------------------------------------------------------ */
 /* 3. Corner graph + weighted Lloyd relaxation                         */
 /* ------------------------------------------------------------------ */
 
-function buildCornerGraph(cells, model) {
+function buildCornerGraph(cells, model, edgeMode = 'all') {
   const nodeByKey = new Map();
   const nodes = [];
   const keyOf = (p) => `${p[0].toFixed(3)},${p[1].toFixed(3)}`;
@@ -265,11 +243,20 @@ function buildCornerGraph(cells, model) {
       e.count++;
     }
   }
-  // Every edge along a cell boundary belongs to a vine candidate graph. Edges
-  // on the outline of the letters (touching a boundary vertex) are excluded.
+  // Edges with only one adjacent real cell lie on the interface with the
+  // unrendered guard cells. Their endpoints mark the rim of the working shape:
+  // they are pinned during relaxation so the guard boundary cannot drift.
   for (const e of edgeCount.values()) {
+    if (e.count < 2) {
+      nodes[e.a].boundary = true;
+      nodes[e.b].boundary = true;
+    }
+  }
+  for (const e of edgeCount.values()) {
+    if (edgeMode === 'interior' && e.count < 2) continue;
     const na = nodes[e.a];
     const nb = nodes[e.b];
+    if (edgeMode === 'interior' && (na.boundary || nb.boundary)) continue;
     if (!na.neighborSet.has(e.b)) {
       na.neighborSet.add(e.b);
       na.neighbors.push(e.b);
@@ -279,7 +266,27 @@ function buildCornerGraph(cells, model) {
       nb.neighbors.push(e.a);
     }
   }
+  for (const n of nodes) {
+    n.active = n.neighbors.length > 0 && (edgeMode !== 'interior' || !n.boundary);
+  }
   return nodes;
+}
+
+/** True when every turn of a closed ring goes the same way. */
+function ringIsConvex(ring) {
+  let sign = 0;
+  const n = ring.length;
+  for (let i = 0; i < n; i++) {
+    const a = ring[i];
+    const b = ring[(i + 1) % n];
+    const c = ring[(i + 2) % n];
+    const cr = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+    if (Math.abs(cr) < 1e-8) continue;
+    const s = Math.sign(cr);
+    if (sign === 0) sign = s;
+    else if (s !== sign) return false;
+  }
+  return true;
 }
 
 function relaxCorners(nodes, cells, model, iterations) {
@@ -289,25 +296,26 @@ function relaxCorners(nodes, cells, model, iterations) {
     const pts = nodes.map((n) => [n.p[0], n.p[1]]);
     if (!pts.length) break;
     const cornerCells = voronoi(pts, [-2, -2, W + 2, H + 2]);
-    const updates = new Float64Array(nodes.length * 2);
     for (let i = 0; i < nodes.length; i++) {
+      const node = nodes[i];
+      if (node.boundary) continue; // guard-interface corners stay pinned
       const poly = cornerCells[i];
       if (!poly || poly.length < 3) continue;
       // Only relax corners whose Voronoi cell of corners lies wholly inside
-      // the letter. Boundary-adjacent corners are effectively pinned.
-      let ok = true;
+      // the working shape.
+      let inside = true;
       for (const v of poly) {
         if (!model.inside(v)) {
-          ok = false;
+          inside = false;
           break;
         }
       }
-      if (!ok) continue;
+      if (!inside) continue;
       const c = polygonCentroid(poly);
-      const p = nodes[i].p;
+      const p = node.p;
       let fx = (c[0] - p[0]) * 0.5;
       let fy = (c[1] - p[1]) * 0.5;
-      for (const ci of nodes[i].cells) {
+      for (const ci of node.cells) {
         const cell = cells[ci];
         const k = (cell.weight - 1.0) * 0.1;
         if (k !== 0) {
@@ -315,16 +323,50 @@ function relaxCorners(nodes, cells, model, iterations) {
           fy += (p[1] - cell.site0[1]) * k;
         }
       }
-      updates[i * 2] = fx;
-      updates[i * 2 + 1] = fy;
-    }
-    for (let i = 0; i < nodes.length; i++) {
-      nodes[i].p[0] += updates[i * 2];
-      nodes[i].p[1] += updates[i * 2 + 1];
+      if (Math.abs(fx) + Math.abs(fy) < 1e-9) continue;
+      const oldX = p[0];
+      const oldY = p[1];
+      const nx = oldX + fx;
+      const ny = oldY + fy;
+      if (!model.inside([nx, ny])) continue;
+
+      // Tentatively move the corner in its incident cells; keep the move only
+      // if every affected Voronoi cell remains convex (no bow-ties or folds).
+      p[0] = nx;
+      p[1] = ny;
+      for (const ci of node.cells) {
+        const cell = cells[ci];
+        for (let j = 0; j < cell.ring.length; j++) {
+          if (cell.nodeIds[j] === i) {
+            cell.ring[j][0] = nx;
+            cell.ring[j][1] = ny;
+          }
+        }
+      }
+      let valid = true;
+      for (const ci of node.cells) {
+        if (!ringIsConvex(cells[ci].ring)) {
+          valid = false;
+          break;
+        }
+      }
+      if (!valid) {
+        p[0] = oldX;
+        p[1] = oldY;
+        for (const ci of node.cells) {
+          const cell = cells[ci];
+          for (let j = 0; j < cell.ring.length; j++) {
+            if (cell.nodeIds[j] === i) {
+              cell.ring[j][0] = oldX;
+              cell.ring[j][1] = oldY;
+            }
+          }
+        }
+      }
     }
   }
-  // Write relaxed corner positions back into every cell contour. Each anchor
-  // moves to the centroid of the part of its cell that lies inside the letters.
+  // Write relaxed corner positions back into every cell contour and move each
+  // anchor (ornament centre) to the centroid of its convex cell.
   for (const cell of cells) {
     for (let j = 0; j < cell.ring.length; j++) {
       const id = cell.nodeIds[j];
@@ -335,16 +377,8 @@ function relaxCorners(nodes, cells, model, iterations) {
     }
     cell.area = ringArea(cell.ring);
     cell.netArea = cell.area;
-    const fully = cellIsInsideGlyph(cell, model);
-    cell.fullyInside = fully;
-    if (fully) {
-      cell.site = polygonCentroid(cell.ring);
-      cell.inside = true;
-    } else {
-      const c = sampledClippedCentroid(cell, model);
-      if (c) cell.site = c;
-      cell.inside = model.inside(cell.site);
-    }
+    cell.fullyInside = true;
+    cell.site = polygonCentroid(cell.ring);
   }
 }
 
@@ -408,51 +442,71 @@ function buildSpanningForest(cells, nodes, model, opts, rng) {
     }
   }
 
-  function walkAll(prv, cur) {
-    if (prv === -1 && cur === -1) {
-      // Start new paths from heavy (flower) cells whose corners are unvisited.
-      for (const cell of cells) {
-        if (cell.weight <= 1.0 || role[cell.id]) continue;
-        for (const id of cell.nodeIds) {
-          if (id < 0 || visited[id]) continue;
-          role[cell.id] = { kind: 'flower', corner: id, atStart: true };
-          walkAll(markerFor(cell.id), id);
-          return;
-        }
-      }
-      // Then from any unvisited corner.
-      for (let i = 0; i < nodes.length; i++) {
-        if (!visited[i]) {
-          walkAll(-1, i);
-          return;
-        }
-      }
-      return;
-    }
+  function startWalk(prv, cur) {
     const path = [];
     if (prv !== -1) path.push(prv);
     walk(path, cur);
     if (path.length > 1) paths.push(path);
-
-    // Branch off from an internal node of an existing path when possible.
-    for (let pi = 0; pi < paths.length; pi++) {
-      const p = paths[pi];
-      for (let i = 1; i < p.length - 1; i++) {
-        const tok = p[i];
-        if (tok < 0) continue;
-        for (const nb of nodes[tok].neighbors) {
-          if (!visited[nb]) {
-            visited[tok]++;
-            walkAll(tok, nb);
-            return;
-          }
-        }
-      }
-    }
-    walkAll(-1, -1);
   }
 
-  walkAll(-1, -1);
+  function startNextRoot() {
+    // Prefer heavy (flower) cells whose corners are still unvisited.
+    for (const cell of cells) {
+      if (cell.weight <= 1.0 || role[cell.id]) continue;
+      for (const id of cell.nodeIds) {
+        if (id < 0 || visited[id] || !nodes[id].active) continue;
+        role[cell.id] = { kind: 'flower', corner: id, atStart: true };
+        startWalk(markerFor(cell.id), id);
+        return true;
+      }
+    }
+    // Then start from any unvisited active corner.
+    for (let i = 0; i < nodes.length; i++) {
+      if (!visited[i] && nodes[i].active) {
+        startWalk(-1, i);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Iterative equivalent of the reference's recursive walk_all: finish every
+  // branch off existing paths before planting the next new root.
+  if (startNextRoot()) {
+    let pi = 0;
+    let ii = 1;
+    while (true) {
+      if (pi >= paths.length) {
+        if (!startNextRoot()) break;
+        ii = 1;
+        continue;
+      }
+      const p = paths[pi];
+      if (ii >= p.length - 1) {
+        pi++;
+        ii = 1;
+        continue;
+      }
+      const tok = p[ii];
+      if (tok < 0) {
+        ii++;
+        continue;
+      }
+      let nextNb = -1;
+      for (const nb of nodes[tok].neighbors) {
+        if (!visited[nb]) {
+          nextNb = nb;
+          break;
+        }
+      }
+      if (nextNb >= 0) {
+        visited[tok]++;
+        startWalk(tok, nextNb);
+      } else {
+        ii++;
+      }
+    }
+  }
 
   // Set of corners/edges used by vines (the reference's corner_qs).
   const pathEdges = new Set();
@@ -634,18 +688,42 @@ function sampleBezierSegments(segments, steps = 20) {
 /* Public entry point                                                  */
 /* ------------------------------------------------------------------ */
 
+/** True when every sampled point of every cubic segment stays inside `shape`. */
+function vineStaysInside(segments, shape, steps = 14) {
+  for (const s of segments) {
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const u = 1 - t;
+      const a = u * u * u;
+      const b = 3 * u * u * t;
+      const c = 3 * u * t * t;
+      const d = t * t * t;
+      const p = [
+        a * s[0][0] + b * s[1][0] + c * s[2][0] + d * s[3][0],
+        a * s[0][1] + b * s[1][1] + c * s[2][1] + d * s[3][1],
+      ];
+      if (!shape.inside(p)) return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Run the paper's geometry pipeline and return cells, vines and assignments.
- * Ornament geometry is built separately in ornament.js.
+ *
+ * `shape` is the region that anchors are sampled in. For the spill-out option
+ * it is the plain glyph model. For the padded option it is an inward-offset
+ * copy of the glyph, accompanied by guard sites on its boundary so that every
+ * real Voronoi cell stays inside the padded region.
  */
-export function buildScaffold(model, rng, options = {}) {
+export function buildScaffold(shape, rng, options = {}) {
   const opts = { ...DEFAULTS, ...options };
-  const nRaw = Math.round(model.glyphArea * opts.density);
+  const nRaw = Math.round((shape.area ?? shape.glyphArea) * opts.density);
   const n = Math.max(opts.minSites, Math.min(opts.maxSites, nRaw));
   const heavyCount = Math.round(n * opts.heavyFraction);
 
-  const { sites, weights } = sampleSites(
-    model,
+  const sampled = sampleSites(
+    shape,
     rng,
     n,
     heavyCount,
@@ -653,10 +731,30 @@ export function buildScaffold(model, rng, options = {}) {
     opts.sampleTries,
     opts.siteClearance,
   );
-  const cells = buildClippedCells(sites, weights, model, opts.minCellArea);
-  const nodes = buildCornerGraph(cells, model);
-  relaxCorners(nodes, cells, model, opts.relaxIterations);
-  const { paths, ends, role, visited, pathEdges } = buildSpanningForest(cells, nodes, model, opts, rng);
+  const { sites, weights } = sampled;
+  let raw = null;
+  let guardCount = 0;
+
+  // Guard sites sit on a boundary region. For the padded option that region is
+  // the inset letter shape (guards keep cells out); for the spill-out option
+  // it is an outer halo (guards stop hull cells from running to the canvas).
+  const guardRegion = opts.guardShape ?? shape;
+  if (opts.guards) {
+    const guards = sampleGuards(guardRegion, opts.guardSpacing);
+    guardCount = guards.length;
+    const allSites = sites.concat(guards);
+    raw = voronoi(allSites, [-4, -4, shape.width + 4, shape.height + 4]);
+  } else {
+    raw = voronoi(sites, [-4, -4, shape.width + 4, shape.height + 4]);
+  }
+
+  const cells = buildCells(raw, sites, weights, opts.minCellArea);
+  const nodes = buildCornerGraph(cells, shape, opts.edgeMode ?? 'all');
+  relaxCorners(nodes, cells, shape, opts.relaxIterations);
+  const { paths, ends, role, visited, pathEdges } = buildSpanningForest(cells, nodes, shape, opts, rng);
+
+  // Spline tension candidates for vines that must remain inside a padded shape.
+  const omegaCandidates = [1.0, 0.86, 0.72, 0.58, 0.44, 0.3, 0.16];
 
   // Smooth vine polylines and remember every attachment.
   const vines = [];
@@ -686,7 +784,28 @@ export function buildScaffold(model, rng, options = {}) {
     }
     if (pts.length < 2) continue;
 
-    const segments = hobby(pts, 1.0);
+    let segments = hobby(pts, 1.0);
+    if (opts.constrainVines) {
+      // Hobby curves with full tension can swing outside a narrow padded
+      // pocket. Pick the roundest tension whose curve stays inside it.
+      let chosen = null;
+      for (const omega of omegaCandidates) {
+        const candidate = hobby(pts, omega);
+        if (vineStaysInside(candidate, guardRegion)) {
+          chosen = candidate;
+          break;
+        }
+      }
+      if (!chosen) {
+        chosen = [];
+        for (let k = 0; k < pts.length - 1; k++) {
+          const a = pts[k];
+          const b = pts[k + 1];
+          chosen.push([a, mix(a, b, 1 / 3), mix(a, b, 2 / 3), b]);
+        }
+      }
+      segments = chosen;
+    }
     const polyline = sampleBezierSegments(segments, 24);
     const cornerTok = (index) => {
       for (let k = index; k >= 0 && k < tokens.length; k += index === 0 ? 1 : -1) {
@@ -745,6 +864,7 @@ export function buildScaffold(model, rng, options = {}) {
       sites: sites.length,
       cells: cells.length,
       nodes: nodes.length,
+      guards: guardCount,
       vines: vines.length,
       flowers: cells.filter((c) => role[c.id]?.kind === 'flower').length,
       buds: cells.filter((c) => role[c.id]?.kind === 'bud').length,

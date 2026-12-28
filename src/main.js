@@ -1,31 +1,36 @@
 import opentype from 'opentype.js';
-import { buildGlyphModel, sanitizeName } from './glyphs.js';
-import { buildScaffold } from './algorithm.js';
-import { buildOrnament } from './ornament.js';
-import { renderSvg } from './render.js';
-import { makeRng } from './rng.js';
+import { sanitizeName } from './glyphs.js';
+import { buildVariants, VARIANT_KEYS, VARIANT_CONFIG } from './variants.js';
 
 const INITIAL_NAME = 'Alex Sadler';
 const DEFAULT_SEED = 1;
-const CANVAS = { width: 1200, height: 860 };
-const DILATE = 8;
 
 const $ = (id) => document.getElementById(id);
 const els = {
-  art: $('art'),
+  body: document.body,
   form: $('nameForm'),
   nameInput: $('nameInput'),
   regrowBtn: $('regrowBtn'),
   shuffleBtn: $('shuffleBtn'),
-  downloadBtn: $('downloadBtn'),
   status: $('status'),
-  statFlowers: $('statFlowers'),
-  statLeaves: $('statLeaves'),
-  statBuds: $('statBuds'),
-  statVines: $('statVines'),
-  captionName: $('captionName'),
-  captionNo: $('captionNo'),
-  body: document.body,
+  arts: { spill: $('artA'), padded: $('artB') },
+  captionNames: { spill: $('captionNameA'), padded: $('captionNameB') },
+  captionNos: { spill: $('captionNoA'), padded: $('captionNoB') },
+  downloads: { spill: $('downloadA'), padded: $('downloadB') },
+  stats: {
+    spill: {
+      flowers: $('statFlowersA'),
+      leaves: $('statLeavesA'),
+      buds: $('statBudsA'),
+      vines: $('statVinesA'),
+    },
+    padded: {
+      flowers: $('statFlowersB'),
+      leaves: $('statLeavesB'),
+      buds: $('statBudsB'),
+      vines: $('statVinesB'),
+    },
+  },
 };
 
 let font = null;
@@ -39,7 +44,7 @@ function randomSeed(exclude) {
     const seed = 1 + (arr[0] % 999999);
     if (seed !== exclude) return seed;
   }
-  return ((exclude ?? 0) + 7919) % 999999 + 1;
+  return (((exclude ?? 0) + 7919) % 999999) + 1;
 }
 
 function parseSeed(raw) {
@@ -48,9 +53,16 @@ function parseSeed(raw) {
 }
 
 function headlineCase(text) {
-  return text
-    .toLowerCase()
-    .replace(/(^|[\s\-'])(\p{L})/gu, (m, a, b) => a + b.toUpperCase());
+  return text.toLowerCase().replace(/(^|[\s\-'])(\p{L})/gu, (m, a, b) => a + b.toUpperCase());
+}
+
+function slugify(text) {
+  return (
+    text
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'floral-name'
+  );
 }
 
 function prepareName(raw) {
@@ -75,18 +87,19 @@ function prepareName(raw) {
   return { text: out || 'ALEX SADLER', skipped };
 }
 
+function setStatus(message, isError = false) {
+  els.status.textContent = message;
+  els.status.classList.toggle('is-error', isError);
+}
+
 function setBusy(value, message) {
   busy = value;
   els.body.classList.toggle('is-working', value);
   els.regrowBtn.disabled = value || !font;
   els.shuffleBtn.disabled = value || !font;
-  els.downloadBtn.disabled = value || !current;
+  for (const key of VARIANT_KEYS) els.downloads[key].disabled = value || !current;
+  for (const key of VARIANT_KEYS) els.arts[key].setAttribute('aria-busy', String(value));
   if (message) setStatus(message);
-}
-
-function setStatus(message, isError = false) {
-  els.status.textContent = message;
-  els.status.classList.toggle('is-error', isError);
 }
 
 function plural(n, one, many) {
@@ -94,29 +107,41 @@ function plural(n, one, many) {
 }
 
 function applyResult(result, updateUrl) {
-  const { name, seed, model, scaffold, ornament, svg, skipped } = result;
-  const no = String(seed).padStart(4, '0');
+  const { name, seed, skipped } = result;
+  const variants = { spill: result.spill, padded: result.padded };
+  const patternNo = String(seed).padStart(4, '0');
 
-  els.art.innerHTML = svg;
-  els.art.setAttribute('aria-busy', 'false');
+  for (const key of VARIANT_KEYS) {
+    const v = variants[key];
+    const cfg = VARIANT_CONFIG[key];
+    els.arts[key].innerHTML = v.svg;
+    els.arts[key].setAttribute('aria-busy', 'false');
+    els.captionNames[key].textContent = name;
+    els.captionNos[key].textContent = `No. ${patternNo}`;
+    const cells = els.stats[key];
+    cells.flowers.textContent = v.counts.flowers;
+    cells.leaves.textContent = v.counts.leaves;
+    cells.buds.textContent = v.counts.buds;
+    cells.vines.textContent = v.counts.vines;
+    v.letter = cfg.letter;
+  }
+
   els.nameInput.value = name;
-  els.captionName.textContent = name;
-  els.captionNo.textContent = `No. ${no}`;
-  els.statFlowers.textContent = ornament.flowers.length;
-  els.statLeaves.textContent = ornament.leaves.length;
-  els.statBuds.textContent = ornament.buds.length;
-  els.statVines.textContent = ornament.vines.length;
   document.title = `${headlineCase(name)} in bloom — Fleuron`;
 
-  current = { ...result, patternNo: no };
-  window.__floral = current;
+  current = { ...result, variants, patternNo };
+  window.__floral = {
+    name,
+    seed,
+    patternNo,
+    model: result.model,
+    timings: result.timings,
+    variants,
+  };
 
-  const parts = [
-    plural(ornament.flowers.length, 'blossom', 'blossoms'),
-    plural(ornament.leaves.length, 'leaf', 'leaves'),
-    plural(ornament.buds.length, 'bud', 'buds'),
-  ].join(', ');
-  let msg = `Planted ${parts} from ${scaffold.stats.nodes} corners.`;
+  const a = variants.spill.counts;
+  const b = variants.padded.counts;
+  let msg = `Pattern No. ${patternNo} planted — A: ${plural(a.flowers, 'blossom', 'blossoms')} & ${plural(a.leaves, 'leaf', 'leaves')}; B: ${plural(b.flowers, 'blossom', 'blossoms')} & ${plural(b.leaves, 'leaf', 'leaves')}, all inside.`;
   if (skipped > 0) {
     msg += ` ${plural(skipped, 'character was', 'characters were')} left out — Fraunces doesn’t include ${skipped === 1 ? 'it' : 'them'}.`;
   }
@@ -131,48 +156,37 @@ function applyResult(result, updateUrl) {
 function generate({ rawName, seed, updateUrl = true, delay = 20 }) {
   if (busy || !font) return;
   const prepared = prepareName(rawName);
-  els.art.setAttribute('aria-busy', 'true');
-  setBusy(true, 'Planting a new pattern…');
+  setBusy(true, 'Planting both options — this takes a few seconds at 50% scale…');
   window.setTimeout(() => {
     try {
-      const model = buildGlyphModel(font, prepared.text, CANVAS);
-      const scaffold = buildScaffold(model, makeRng(prepared.text, seed, 'scaffold'));
-      const ornament = buildOrnament(scaffold, makeRng(prepared.text, seed, 'ornament'), model);
-      const svg = renderSvg(model, ornament, { dilate: DILATE });
-      applyResult(
-        { name: prepared.text, seed, model, scaffold, ornament, svg, skipped: prepared.skipped },
-        updateUrl,
-      );
+      const result = buildVariants(font, prepared.text, seed);
+      applyResult({ ...result, skipped: prepared.skipped }, updateUrl);
     } catch (err) {
       console.error(err);
-      els.art.setAttribute('aria-busy', 'false');
       setStatus('That pattern failed to grow. Try another name or press New pattern.', true);
     } finally {
       setBusy(false);
+      if (!current) for (const key of VARIANT_KEYS) els.arts[key].setAttribute('aria-busy', 'false');
     }
-    if (!current) els.downloadBtn.disabled = true;
   }, delay);
 }
 
-function downloadSvg() {
+function downloadSvg(key) {
   if (!current) return;
-  const slug =
-    current.name
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '') || 'floral-name';
-  const blob = new Blob([`<?xml version="1.0" encoding="UTF-8"?>\n${current.svg}`], {
+  const variant = current.variants[key];
+  const filename = `${slugify(current.name)}-${key === 'spill' ? 'spill' : 'padded'}-${current.patternNo}.svg`;
+  const blob = new Blob([`<?xml version="1.0" encoding="UTF-8"?>\n${variant.svg}`], {
     type: 'image/svg+xml;charset=utf-8',
   });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `${slug}-floral-${current.patternNo}.svg`;
+  a.download = filename;
   document.body.appendChild(a);
   a.click();
   a.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1500);
-  setStatus(`Saved ${a.download}.`);
+  setStatus(`Saved Option ${VARIANT_CONFIG[key].letter} as ${filename}.`);
 }
 
 function bindEvents() {
@@ -181,9 +195,14 @@ function bindEvents() {
     generate({ rawName: els.nameInput.value, seed: randomSeed(current?.seed) });
   });
   els.shuffleBtn.addEventListener('click', () => {
-    generate({ rawName: els.nameInput.value || current?.name || INITIAL_NAME, seed: randomSeed(current?.seed) });
+    generate({
+      rawName: els.nameInput.value || current?.name || INITIAL_NAME,
+      seed: randomSeed(current?.seed),
+    });
   });
-  els.downloadBtn.addEventListener('click', downloadSvg);
+  for (const key of VARIANT_KEYS) {
+    els.downloads[key].addEventListener('click', () => downloadSvg(key));
+  }
 }
 
 async function init() {
@@ -195,10 +214,15 @@ async function init() {
     font = opentype.parse(await res.arrayBuffer());
   } catch (err) {
     console.error(err);
-    els.art.innerHTML =
-      '<div class="art-error"><strong>The typeface could not be loaded.</strong><span>Serve this folder over HTTP and reload the page.</span></div>';
+    for (const key of VARIANT_KEYS) {
+      els.arts[key].innerHTML =
+        '<div class="art-error"><strong>The typeface could not be loaded.</strong><span>Serve this folder over HTTP and reload the page.</span></div>';
+    }
     setBusy(false);
-    setStatus('Could not load the typeface. Serve the folder over HTTP (for example: python3 -m http.server) and reload.', true);
+    setStatus(
+      'Could not load the typeface. Serve the folder over HTTP (for example: python3 -m http.server) and reload.',
+      true,
+    );
     return;
   }
 
@@ -206,7 +230,6 @@ async function init() {
   const nameFromUrl = params.get('name') || INITIAL_NAME;
   const seed = parseSeed(params.get('seed')) ?? DEFAULT_SEED;
   setBusy(false);
-  // Delay one frame so the busy state is painted before the synchronous work.
   generate({ rawName: nameFromUrl, seed, updateUrl: true, delay: 30 });
 }
 

@@ -1,3 +1,4 @@
+import ClipperLib from 'clipper-lib';
 import {
   bboxOf,
   cubicPoint,
@@ -10,6 +11,255 @@ import {
 } from './geom.js';
 
 const CURVE_STEPS = 12;
+const CLIP_SCALE = 100;
+
+/* ------------------------------------------------------------------ */
+/* Vector shape helpers (Clipper)                                      */
+/* ------------------------------------------------------------------ */
+
+function oriented(ring, wantPositive) {
+  return (signedArea(ring) > 0) === wantPositive ? ring : [...ring].reverse();
+}
+
+function toIntPath(ring, wantPositive) {
+  return oriented(ring, wantPositive).map((p) => ({
+    X: Math.round(p[0] * CLIP_SCALE),
+    Y: Math.round(p[1] * CLIP_SCALE),
+  }));
+}
+
+/** Convert a Clipper PolyTree (outer nodes with hole children) to our MP form. */
+function treeToMP(tree) {
+  const conv = (path) => dedupeRing(path.map((p) => [p.X / CLIP_SCALE, p.Y / CLIP_SCALE]), 1e-4);
+  const out = [];
+  for (const node of tree.Childs()) {
+    const outer = conv(node.Contour());
+    if (outer.length < 3) continue;
+    const holes = [];
+    for (const child of node.Childs()) {
+      const hole = conv(child.Contour());
+      if (hole.length >= 3) holes.push(hole);
+    }
+    out.push([outer, ...holes]);
+  }
+  return out;
+}
+
+/**
+ * Resolve the overlapping contours of a variable-font instance into one clean
+ * multipolygon under the non-zero winding rule. Positive contours add, negative
+ * contours (true counters) subtract. The result has no overlapping pieces and
+ * no self-cancelling seams.
+ */
+function cleanGlyphMP(contours) {
+  if (!contours.length) return [];
+  let posArea = 0;
+  let negArea = 0;
+  for (const c of contours) {
+    const a = signedArea(c.pts);
+    if (a > 0) posArea += a;
+    else negArea -= a;
+  }
+  const outerPositive = posArea >= negArea;
+  const additive = contours.filter((c) => signedArea(c.pts) > 0 === outerPositive);
+  const subtractive = contours.filter((c) => signedArea(c.pts) < 0 === outerPositive);
+  if (!additive.length) return [];
+  const clipper = new ClipperLib.Clipper();
+  clipper.AddPaths(
+    additive.map((c) => toIntPath(c.pts, true)),
+    ClipperLib.PolyType.ptSubject,
+    true,
+  );
+  if (subtractive.length) {
+    clipper.AddPaths(
+      subtractive.map((c) => toIntPath(c.pts, false)),
+      ClipperLib.PolyType.ptClip,
+      true,
+    );
+  }
+  const tree = new ClipperLib.PolyTree();
+  clipper.Execute(
+    subtractive.length ? ClipperLib.ClipType.ctDifference : ClipperLib.ClipType.ctUnion,
+    tree,
+    ClipperLib.PolyFillType.pftNonZero,
+    ClipperLib.PolyFillType.pftNonZero,
+  );
+  return treeToMP(tree);
+}
+
+/** Erode a multipolygon by `padding` pixels (positive = inset, rounded corners). */
+export function insetMP(mp, padding) {
+  if (!mp.length || padding === 0) return mp;
+  const offsetter = new ClipperLib.ClipperOffset(2.5, 0.25);
+  for (const poly of mp) {
+    offsetter.AddPaths(
+      poly.map((ring, idx) => toIntPath(ring, idx === 0)),
+      ClipperLib.JoinType.jtRound,
+      ClipperLib.EndType.etClosedPolygon,
+    );
+  }
+  const tree = new ClipperLib.PolyTree();
+  offsetter.Execute(tree, -padding * CLIP_SCALE);
+  return treeToMP(tree);
+}
+
+/** Shared point-in-shape and distance helpers for a clean multipolygon. */
+export function makeShapeFromMP(mp, width, height) {
+  const polys = [];
+  const rings = [];
+  let area = 0;
+  for (const poly of mp) {
+    const outer = oriented(dedupeRing(poly[0], 1e-4), true);
+    if (outer.length < 3) continue;
+    const holes = poly
+      .slice(1)
+      .map((h) => oriented(dedupeRing(h, 1e-4), false))
+      .filter((h) => h.length >= 3);
+    const outerBox = bboxOf(outer);
+    const holeObjs = holes.map((ring) => ({ ring, bbox: bboxOf(ring) }));
+    polys.push({ outer, holes, holeObjs, bbox: outerBox });
+    area += ringArea(outer);
+    rings.push({ pts: outer, bbox: outerBox });
+    for (const h of holes) {
+      area -= ringArea(h);
+      rings.push({ pts: h, bbox: bboxOf(h) });
+    }
+  }
+
+  /* ---- Fast point-in-shape: scanline crossing tables (0.5 px rows) ---- */
+  const ROW_H = 0.5;
+  const rowCount = Math.max(1, Math.ceil(height / ROW_H));
+  const rowCross = Array.from({ length: rowCount }, () => []);
+  for (const r of rings) {
+    const pts = r.pts;
+    for (let i = 0, n = pts.length; i < n; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % n];
+      if (a[1] === b[1]) continue;
+      const yMin = Math.min(a[1], b[1]);
+      const yMax = Math.max(a[1], b[1]);
+      const r0 = Math.max(0, Math.floor(yMin / ROW_H - 0.5));
+      const r1 = Math.min(rowCount - 1, Math.ceil(yMax / ROW_H - 0.5));
+      for (let row = r0; row <= r1; row++) {
+        const y = (row + 0.5) * ROW_H;
+        // Half-open rule: every vertex is counted once.
+        if ((a[1] <= y && b[1] > y) || (b[1] <= y && a[1] > y)) {
+          const x = a[0] + ((y - a[1]) / (b[1] - a[1])) * (b[0] - a[0]);
+          if (x >= 0 && x <= width) rowCross[row].push(x);
+        }
+      }
+    }
+  }
+  for (const xs of rowCross) xs.sort((a, b) => a - b);
+
+  /* ---- Fast distance-to-outline: uniform grid of boundary segments ---- */
+  const EDGE_CELL = 14;
+  const ecols = Math.max(1, Math.ceil(width / EDGE_CELL));
+  const erows = Math.max(1, Math.ceil(height / EDGE_CELL));
+  const edgeGrid = new Array(ecols * erows);
+  for (const r of rings) {
+    const pts = r.pts;
+    for (let i = 0, n = pts.length; i < n; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % n];
+      const cx0 = Math.max(0, Math.floor(Math.min(a[0], b[0]) / EDGE_CELL));
+      const cx1 = Math.min(ecols - 1, Math.floor(Math.max(a[0], b[0]) / EDGE_CELL));
+      const cy0 = Math.max(0, Math.floor(Math.min(a[1], b[1]) / EDGE_CELL));
+      const cy1 = Math.min(erows - 1, Math.floor(Math.max(a[1], b[1]) / EDGE_CELL));
+      for (let cy = cy0; cy <= cy1; cy++) {
+        for (let cx = cx0; cx <= cx1; cx++) {
+          const idx = cy * ecols + cx;
+          (edgeGrid[idx] ??= []).push(a[0], a[1], b[0], b[1]);
+        }
+      }
+    }
+  }
+
+  function inside(p) {
+    const x = p[0];
+    const y = p[1];
+    if (x < 0 || x > width || y < 0 || y > height) return false;
+    const row = Math.floor(y / ROW_H);
+    if (row < 0 || row >= rowCount) return false;
+    const xs = rowCross[row];
+    let lo = 0;
+    let hi = xs.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (xs[mid] <= x) lo = mid + 1;
+      else hi = mid;
+    }
+    return (lo & 1) === 1;
+  }
+
+  function distToOutline(p, limit = Infinity) {
+    let best = limit;
+    if (limit <= 64) {
+      const cx0 = Math.max(0, Math.floor((p[0] - limit) / EDGE_CELL));
+      const cx1 = Math.min(ecols - 1, Math.floor((p[0] + limit) / EDGE_CELL));
+      const cy0 = Math.max(0, Math.floor((p[1] - limit) / EDGE_CELL));
+      const cy1 = Math.min(erows - 1, Math.floor((p[1] + limit) / EDGE_CELL));
+      for (let cy = cy0; cy <= cy1; cy++) {
+        for (let cx = cx0; cx <= cx1; cx++) {
+          const segs = edgeGrid[cy * ecols + cx];
+          if (!segs) continue;
+          for (let i = 0; i < segs.length; i += 4) {
+            const d = distPointToSegment(p, [segs[i], segs[i + 1]], [segs[i + 2], segs[i + 3]]);
+            if (d < best) best = d;
+          }
+        }
+      }
+      return best;
+    }
+    for (const r of rings) {
+      const b = r.bbox;
+      if (p[0] < b.x0 - best || p[0] > b.x1 + best || p[1] < b.y0 - best || p[1] > b.y1 + best) continue;
+      const pts = r.pts;
+      for (let i = 0, n = pts.length; i < n; i++) {
+        const d = distPointToSegment(p, pts[i], pts[(i + 1) % n]);
+        if (d < best) best = d;
+      }
+    }
+    return best;
+  }
+
+  const glyphPathData = polys
+    .flatMap((poly) => [poly.outer, ...poly.holes])
+    .map((pts) => 'M' + pts.map((p) => `${p[0].toFixed(2)} ${p[1].toFixed(2)}`).join('L') + 'Z')
+    .join('');
+
+  const box = rings.length ? bboxOf(rings.flatMap((r) => r.pts)) : { x0: 0, y0: 0, x1: 0, y1: 0, w: 0, h: 0 };
+
+  return {
+    mp: polys.map((p) => [p.outer, ...p.holes]),
+    polys,
+    rings,
+    bbox: box,
+    area,
+    glyphArea: area,
+    glyphPathData,
+    width,
+    height,
+    inside,
+    distToOutline,
+  };
+}
+
+/** Build the inward-offset letter shape used for the padded option. */
+export function buildInnerShape(model, padding) {
+  const mp = insetMP(model.mp, padding);
+  const shape = makeShapeFromMP(mp, model.width, model.height);
+  shape.padding = padding;
+  return shape;
+}
+
+/** Build the outward-offset halo that bounds the spill-out option. */
+export function buildOuterShape(model, halo) {
+  const mp = insetMP(model.mp, -halo);
+  const shape = makeShapeFromMP(mp, model.width, model.height);
+  shape.halo = halo;
+  return shape;
+}
 
 function flattenCommands(commands) {
   const contours = [];
@@ -92,7 +342,7 @@ export function buildGlyphModel(font, rawName, options = {}) {
 
   // Measure each word at 100px.
   const measured = tokens.map((word) => {
-    const path = font.getPath(word, 0, 0, 100, { kerning: true });
+    const path = font.getPath(word, 0, 0, 100, { kerning: true, letterSpacing: 0.026 });
     const unit = flattenCommands(path.commands);
     const all = unit.flat();
     const box = bboxOf(all);
@@ -144,7 +394,7 @@ export function buildGlyphModel(font, rawName, options = {}) {
     if (cur.length) lines.push(cur);
     const merged = lines.map((ls) => {
       const word = ls.map((m) => m.word).join(' ');
-      const path = font.getPath(word, 0, 0, 100, { kerning: true });
+      const path = font.getPath(word, 0, 0, 100, { kerning: true, letterSpacing: 0.026 });
       const unit = flattenCommands(path.commands);
       const all = unit.flat();
       const box = bboxOf(all);
@@ -193,99 +443,15 @@ export function buildGlyphModel(font, rawName, options = {}) {
     top += height + gap;
   });
 
-  // Group contours into polygons with holes for boolean clipping.
-  const depths = contours.map((c, i) => {
-    const p = c.pts[0];
-    let d = 0;
-    for (let j = 0; j < contours.length; j++) {
-      if (i === j) continue;
-      const o = contours[j];
-      if (p[0] < o.bbox.x0 || p[0] > o.bbox.x1 || p[1] < o.bbox.y0 || p[1] > o.bbox.y1) continue;
-      if (pointInRing(p, o.pts)) d++;
-    }
-    return d;
-  });
-  const outers = [];
-  for (let i = 0; i < contours.length; i++) {
-    if (depths[i] % 2 === 0) outers.push({ ...contours[i], index: i, holes: [] });
-  }
-  for (let i = 0; i < contours.length; i++) {
-    if (depths[i] % 2 === 0) continue;
-    const p = contours[i].pts[0];
-    let best = null;
-    for (const o of outers) {
-      if (pointInRing(p, o.pts) && (!best || o.area < best.area)) best = o;
-    }
-    if (best) best.holes.push(contours[i].pts);
-  }
-  const mp = outers.map((o) => [o.pts, ...o.holes]);
-
-  const edges = [];
-  for (const c of contours) {
-    for (let i = 0, n = c.pts.length; i < n; i++) edges.push([c.pts[i], c.pts[(i + 1) % n]]);
-  }
-
-  const insideBBox = (p) => p[0] >= 0 && p[0] <= W && p[1] >= 0 && p[1] <= H;
-
-  function inside(p) {
-    if (!insideBBox(p)) return false;
-    // Bounding-box prefilter per contour.
-    let count = 0;
-    for (const c of contours) {
-      if (p[0] < c.bbox.x0 || p[0] > c.bbox.x1 || p[1] < c.bbox.y0 || p[1] > c.bbox.y1) continue;
-      if (pointInRing(p, c.pts)) count ^= 1;
-    }
-    return count === 1;
-  }
-
-  function distToOutline(p, limit = Infinity) {
-    let best = limit;
-    for (const c of contours) {
-      if (
-        p[0] < c.bbox.x0 - best ||
-        p[0] > c.bbox.x1 + best ||
-        p[1] < c.bbox.y0 - best ||
-        p[1] > c.bbox.y1 + best
-      ) {
-        continue;
-      }
-      for (let i = 0, n = c.pts.length; i < n; i++) {
-        const d = distPointToSegment(p, c.pts[i], c.pts[(i + 1) % n]);
-        if (d < best) best = d;
-      }
-    }
-    return best;
-  }
-
-  let glyphArea = 0;
-  for (const o of outers) {
-    glyphArea += o.area;
-    for (const h of o.holes) glyphArea -= ringArea(h);
-  }
-
-  const glyphPathData = contours
-    .map((c) => {
-      const pts = signedArea(c.pts) >= 0 ? c.pts : [...c.pts].reverse();
-      return (
-        'M' +
-        pts.map((p) => `${p[0].toFixed(2)} ${p[1].toFixed(2)}`).join('L') +
-        'Z'
-      );
-    })
-    .join('');
+  // Resolve the font's overlapping strokes into a clean union + real counters.
+  const mp = cleanGlyphMP(contours);
+  const shape = makeShapeFromMP(mp, W, H);
 
   return {
+    ...shape,
     text,
     tokens,
-    width: W,
-    height: H,
     lines,
-    contours,
-    edges,
-    mp,
-    glyphArea,
-    glyphPathData,
-    inside,
-    distToOutline,
+    rawContours: contours,
   };
 }

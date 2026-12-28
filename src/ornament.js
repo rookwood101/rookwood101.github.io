@@ -57,8 +57,8 @@ function pointInsideCell(p, cell, tol = 0.35) {
 function containsPoints(cell, pts, tol = 0.35, glyph = null) {
   for (const p of pts) {
     if (!pointInsideCell(p, cell, tol)) return false;
-    // Flowers in boundary cells are also kept inside the letter silhouette so
-    // that blooms are never sliced in half by the glyph mask.
+    // Optional extra guard: if a boundary shape is supplied, keep every point
+    // of the petal inside it as well (the unclipped variants pass null here).
     if (glyph && !(glyph.inside(p) || glyph.distToOutline(p, tol) < tol)) return false;
   }
   return true;
