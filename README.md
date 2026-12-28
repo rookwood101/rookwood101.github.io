@@ -89,7 +89,7 @@ npm run check:page     # end-to-end page checks in headless Chromium
 ```
 index.html               minimal page: floral heading, bio, footer attribution
 assets/
-  styles.css             cream page styling, seamless heading artwork, spinner
+  styles.css             cream page styling and seamless heading artwork
   app.js                 bundled generator + animator (built from src/)
   Fraunces-BlackSoft.ttf static cut of Fraunces (OFL)
   Fraunces-OFL.txt       font licence
